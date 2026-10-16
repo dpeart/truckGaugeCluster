@@ -3,13 +3,7 @@
 #include <math.h>
 #include <stdlib.h>
 #include "lvgl.h" // ensure LVGL types are available for update helpers
-#include "ui.h"   // your objects/screen state headers (adjust to your project)
-
-// Helper for Linear Interpolation
-static inline float lerp(float a, float b, float f)
-{
-    return a + f * (b - a);
-}
+#include "ui.h"   // your objects/screen state headers
 
 static int32_t cached_iat = -999;
 static int32_t cached_egt = -999;
@@ -17,6 +11,8 @@ static int32_t cached_battery = -999;
 
 void update_iat_meter(int32_t new_val)
 {
+    if (objects.iat == NULL) return;
+
     int32_t display_val = new_val / INT_SCALING; // Convert 5000->50°F, 20000->200°F
 
     // Check delta against actual integer display degrees
@@ -29,6 +25,8 @@ void update_iat_meter(int32_t new_val)
 
 void update_egt_meter(int32_t new_val)
 {
+    if (objects.egt == NULL) return;
+
     int32_t display_val = new_val / INT_SCALING; // Convert 20000->200°F, 140000->1400°F
 
     if (abs(display_val - cached_egt) >= 1)
@@ -40,6 +38,8 @@ void update_egt_meter(int32_t new_val)
 
 void update_battery_arc(int32_t new_val)
 {
+    if (objects.battery == NULL) return;
+
     // Divide by 10 to get tenths of a volt (1150 raw -> 115 [11.5V])
     int32_t display_val = new_val / 10;
 

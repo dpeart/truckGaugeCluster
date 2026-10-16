@@ -106,7 +106,7 @@ extern "C" void app_main(void)
 {
     // Disable messaging
     esp_log_level_set("*", ESP_LOG_NONE);
-    // esp_log_level_set("*", ESP_LOG_DEBUG);
+    // esp_log_level_set("*", ESP_LOG_INFO);
     // esp_log_level_set("*", ESP_LOG_WARN);
     esp_log_level_set("updateSpeed", ESP_LOG_NONE);
     esp_log_level_set("updateUI", ESP_LOG_VERBOSE);
@@ -174,9 +174,9 @@ extern "C" void app_main(void)
 
 // 2. Define a height that is a fraction of the screen (e.g., 100 rows out of 800)
 // This forces the allocation to easily fit inside ultra-fast internal SRAM.
-#define LVGL_DRAW_BUF_HEIGHT 200
+#define LVGL_DRAW_BUF_HEIGHT 100
 #define BSP_LCD_DRAW_BUFF_SIZE (BSP_LCD_H_RES * LVGL_DRAW_BUF_HEIGHT)
-#define BSP_LCD_DRAW_BUFF_DOUBLE 0 // 0 = Single partial buffer, perfect for internal SRAM
+#define BSP_LCD_DRAW_BUFF_DOUBLE 1 // 0 = Single partial buffer, perfect for internal SRAM
 
     ESP_LOGI("MAIN", "Initializing display with fast internal SRAM chunks (%d pixels)...", BSP_LCD_DRAW_BUFF_SIZE);
 
@@ -232,7 +232,8 @@ extern "C" void app_main(void)
     }
 
     // Turn on the backlight now that initialization succeeded
-    bsp_display_backlight_on();
+    // bsp_display_backlight_on();
+    bsp_display_brightness_set(90);
 
     bsp_display_lock(0);
     ui_init();

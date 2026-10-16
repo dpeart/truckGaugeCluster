@@ -24,8 +24,8 @@
           },
           {
             "type": "border",
-            "selected": 1,
-            "size": 240,
+            "selected": 2,
+            "size": 310.5,
             "location": "right",
             "children": [
               {
@@ -190,7 +190,7 @@
             {
               "type": "tabset",
               "id": "EDITORS",
-              "weight": 46.69750993305632,
+              "weight": 36.108218253644274,
               "selected": 1,
               "enableDeleteWhenEmpty": false,
               "enableClose": false,
@@ -229,13 +229,12 @@
                   },
                   "icon": "svg:page"
                 }
-              ],
-              "active": true
+              ]
             },
             {
               "type": "row",
               "id": "#a21855e5-5690-4b11-a382-e743ca0d991b",
-              "weight": 26.23201526505827,
+              "weight": 36.82130694447029,
               "children": [
                 {
                   "type": "tabset",
@@ -250,7 +249,8 @@
                       "enableClose": false,
                       "icon": "svg:properties"
                     }
-                  ]
+                  ],
+                  "active": true
                 },
                 {
                   "type": "tabset",
@@ -1192,7 +1192,8 @@
   "lvglPart": "MAIN",
   "lvglState": "DEFAULT",
   "lvglExpandedPropertiesGroup": [
-    "TEXT"
+    "TEXT",
+    "BACKGROUND"
   ],
   "showInactiveFlowsInDebugger": true,
   "globalFlowZoom": true,

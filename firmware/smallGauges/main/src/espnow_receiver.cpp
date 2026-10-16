@@ -11,7 +11,7 @@ static const char *TAG = "ESP-NOW-RECV";
 extern "C" void onReceive(const esp_now_recv_info_t *info,
                           const uint8_t *data, int len)
 {
-    if (!data || len <= 0) {
+    if (data == nullptr || len <= 0) {
         ESP_LOGW(TAG, "espnow rx: empty packet");
         return;
     }

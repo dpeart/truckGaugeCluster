@@ -9,6 +9,7 @@
 #include "esp_timer.h"
 #include <cstddef>
 #include <cstring>
+#include <inttypes.h>
 
 static const char *TAG = "small_gauge";
 
@@ -31,6 +32,17 @@ static inline uint32_t now_ms(void) {
 
 extern "C" void small_gauge_init(void)
 {
+    s_ambient_temp = 0;
+    s_hour         = 0;
+    s_minute       = 0;
+    memset(s_compass_str, 0, sizeof(s_compass_str));
+
+    s_ind_wif      = false;
+    s_ind_washer   = false;
+    s_ind_low_fuel = false;
+    s_ind_low_batt = false;
+    s_ind_eng_temp = false;
+
     ESP_LOGI(TAG, "small gauge info screen initialized");
 }
 
@@ -153,7 +165,7 @@ extern "C" void small_gauge_update(void)
     }
 
     if (latest_rx_ms > 0 && (now - latest_rx_ms) > 2000) {
-        ESP_LOGW(TAG, "CAN data stale! Last update %lu ms ago", (unsigned long)(now - latest_rx_ms));
+        ESP_LOGW(TAG, "CAN data stale! Last update %" PRIu32 " ms ago", (now - latest_rx_ms));
     }
 }
 

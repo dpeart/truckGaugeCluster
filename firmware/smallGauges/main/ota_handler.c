@@ -91,12 +91,14 @@ static esp_err_t ota_post_handler(httpd_req_t *req)
                 continue;
             }
             ESP_LOGE(TAG, "OTA receive failed (%d)", recv_len);
+            esp_ota_end(ota_handle);
             return ESP_FAIL;
         }
 
         err = esp_ota_write(ota_handle, buf, recv_len);
         if (err != ESP_OK) {
             ESP_LOGE(TAG, "esp_ota_write failed (%s)", esp_err_to_name(err));
+            esp_ota_end(ota_handle);
             return ESP_FAIL;
         }
         remaining -= recv_len;
@@ -127,13 +129,13 @@ static esp_err_t ota_post_handler(httpd_req_t *req)
     return ESP_OK;
 }
 
-
 static esp_err_t reset_handler(httpd_req_t *req)
 {
     ESP_LOGW(TAG, "Factory reset requested via web...");
     httpd_resp_set_hdr(req, "Connection", "close");
     httpd_resp_sendstr(req, "Provisioning cleared. Rebooting to Setup Mode...");
-    vTaskDelay(1000 / portTICK_PERIOD_MS);
+    vTaskDelay(pdMS_TO_TICKS(1000));
+    
     nvs_flash_erase();
     esp_restart();
     return ESP_OK;

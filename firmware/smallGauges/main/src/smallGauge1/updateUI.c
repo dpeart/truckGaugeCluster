@@ -11,6 +11,8 @@ static int32_t cached_fuel = -999;
 
 void update_coolant_meter(int32_t new_val)
 {
+    if (objects.coolant_temp == NULL) return;
+
     if (abs(new_val - cached_coolant) > UPDATE_THRESHOLD)
     {
         int32_t display_val = new_val / INT_SCALING; // e.g., 7243 / 100 = 72°F
@@ -21,6 +23,8 @@ void update_coolant_meter(int32_t new_val)
 
 void update_oil_pressure_meter(int32_t new_val)
 {
+    if (objects.oil_pressure == NULL) return;
+
     int32_t display_val = (new_val + 50) / 100; // e.g., 4500 -> 45 PSI
 
     if (abs(display_val - cached_oil) > UPDATE_THRESHOLD)
@@ -32,6 +36,8 @@ void update_oil_pressure_meter(int32_t new_val)
 
 void update_fuel_arc(int32_t new_val)
 {
+    if (objects.fuel_level == NULL) return;
+
     int32_t display_val = (new_val + 50) / 100; // e.g., 0-10000 -> 0-100 %
 
     if (abs(display_val - cached_fuel) > UPDATE_THRESHOLD)

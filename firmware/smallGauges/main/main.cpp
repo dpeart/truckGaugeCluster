@@ -1,5 +1,6 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include "freertos/event_groups.h"
 #include "nvs_flash.h"
 #include "nvs.h"
 #include "esp_log.h"
@@ -24,24 +25,26 @@
 #include "sdkconfig.h"
 #include "ui.h"
 #include "updateUI.h"
+#include "common_ui.h"
 #include "espnow_receiver.h"
 #include "lvgl_lock.h"
 #include "wifi_ota.h"
 
 // C++ VCAN Receiver Header
+#include "vcan_protocol.h"
 #include "vcan_receiver.h"
 #include "small_gauge.h"
 
 #define CONFIG_ESPNOW_CHANNEL 1
 #define LVGL_BUF_LEN (EXAMPLE_LCD_WIDTH * EXAMPLE_LCD_HEIGHT)
 
-volatile bool ui_ready = false;
-volatile bool lvgl_started = false;
+// Event Group bits for synchronization
+#define UI_READY_BIT (1 << 0)
+static EventGroupHandle_t s_app_event_group = NULL;
 
 static const char *TAG = "MAIN";
 #define ONBOARD_LED_GPIO 2
 
-// Define stringification helpers
 #define STRINGIFY(x) #x
 #define TOSTRING(x) STRINGIFY(x)
 
@@ -57,8 +60,12 @@ static void lvgl_task(void *arg)
         {
             ESP_LOGI("LVGL", "Starting UI initialization...");
             ui_init();
-            ui_ready = true;
-            lvgl_started = true;
+
+            // Signal that UI initialization is complete
+            if (s_app_event_group)
+            {
+                xEventGroupSetBits(s_app_event_group, UI_READY_BIT);
+            }
 
             first = false;
             ESP_LOGI("LVGL", "UI ready");
@@ -73,11 +80,15 @@ static void lvgl_task(void *arg)
 void gauge_task(void *arg)
 {
     bool was_stale = false;
+    static uint16_t s_digital_pins = 0;
 
-    while (!ui_ready || !lvgl_started)
-    {
-        vTaskDelay(pdMS_TO_TICKS(10));
-    }
+    // Wait efficiently for UI initialization without busy-loop polling
+    xEventGroupWaitBits(
+        s_app_event_group,
+        UI_READY_BIT,
+        pdFALSE, // Don't clear bit on exit
+        pdTRUE,  // Wait for all bits
+        portMAX_DELAY);
 
     while (1)
     {
@@ -97,6 +108,23 @@ void gauge_task(void *arg)
                 ESP_LOGI("GAUGE", "ESP-NOW Link RESTORED");
             was_stale = is_stale;
         }
+
+        // Indicators (Digital Pins)
+        uint8_t buf[256];
+        uint8_t len = 0;
+        uint32_t last_seen_ms = 0;
+
+        if (vcan::Receiver::instance().getLastPayload(PGN_EXHAUST_DIG, buf, &len, &last_seen_ms) == ESP_OK)
+        {
+            constexpr size_t min_len = offsetof(pgn_exhaust_dig_t, digital_pins) + sizeof(pgn_exhaust_dig_t::digital_pins);
+            if (len >= min_len)
+            {
+                const auto *msg = reinterpret_cast<const pgn_exhaust_dig_t *>(buf);
+                s_digital_pins = msg->digital_pins;
+            }
+        }
+
+        process_indicators(s_digital_pins);
 
         // 1. Fetch payloads and compute smooth state outside the mutex lock
         small_gauge_update();
@@ -142,6 +170,10 @@ extern "C" void app_main(void)
     esp_log_level_set("VCAN_RX", ESP_LOG_INFO);
     ESP_LOGI(TAG, "Starting Truck Gauge Cluster");
 
+    // Initialize synchronization primitives first
+    s_app_event_group = xEventGroupCreate();
+    lvgl_lock_init();
+
     esp_err_t ret = nvs_flash_init();
     if (ret == ESP_ERR_NVS_NO_FREE_PAGES || ret == ESP_ERR_NVS_NEW_VERSION_FOUND)
     {
@@ -173,8 +205,6 @@ extern "C" void app_main(void)
         disp->driver->user_data = panel_handle;
     }
 
-    lvgl_lock_init();
-
     xTaskCreatePinnedToCore(
         lvgl_task,
         "lvgl_task",
@@ -200,5 +230,12 @@ extern "C" void app_main(void)
         NULL,
         0);
 
-    xTaskCreate(monitor_task, "monitor_task", 4096, NULL, 1, NULL);
+    xTaskCreatePinnedToCore(
+        monitor_task,
+        "monitor_task",
+        4096,
+        NULL,
+        1,
+        NULL,
+        0);
 }

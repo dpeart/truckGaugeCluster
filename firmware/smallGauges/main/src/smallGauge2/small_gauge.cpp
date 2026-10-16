@@ -5,6 +5,7 @@
 #include "updateUI.h"
 
 #include <cstddef>
+#include <cmath>
 
 static const char *TAG = "small_gauge";
 
@@ -20,6 +21,9 @@ static inline float lerp_f(float a, float b, float t) {
 
 extern "C" void small_gauge_init(void)
 {
+    s_iat_lerp  = 0.0f;
+    s_egt_lerp  = 0.0f;
+    s_batt_lerp = 0.0f;
     ESP_LOGI(TAG, "small_gauge C++ initialized");
 }
 
@@ -79,6 +83,10 @@ extern "C" void small_gauge_update(void)
  */
 extern "C" void small_gauge_draw(void)
 {
+    if (std::isnan(s_iat_lerp) || std::isnan(s_egt_lerp) || std::isnan(s_batt_lerp)) {
+        return;
+    }
+
     update_iat_meter(static_cast<int32_t>(s_iat_lerp));
     update_egt_meter(static_cast<int32_t>(s_egt_lerp));
     update_battery_arc(static_cast<int32_t>(s_batt_lerp));

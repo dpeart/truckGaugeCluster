@@ -4,6 +4,7 @@
 #include "ui.h"
 #include <math.h>
 #include <stdlib.h>
+#include <inttypes.h>
 #include "esp_log.h"
 
 static const char *TAG = "updateUI";
@@ -13,6 +14,8 @@ static int32_t cached_fuel_pressure = -999;
 
 void update_trans_temp_meter(int32_t new_val)
 {
+    if (objects.trans_temp == NULL) return;
+
     int32_t display_val = (new_val + (INT_SCALING / 2)) / INT_SCALING;
 
     if (abs(display_val - cached_trans) > UPDATE_THRESHOLD)
@@ -27,6 +30,8 @@ void update_trans_temp_meter(int32_t new_val)
 
 void update_fuel_pressure_meter(int32_t new_val)
 {
+    if (objects.fuel_pressure == NULL) return;
+
     int32_t display_val = (new_val + (INT_SCALING / 2)) / INT_SCALING;
 
     if (abs(display_val - cached_fuel_pressure) > UPDATE_THRESHOLD)

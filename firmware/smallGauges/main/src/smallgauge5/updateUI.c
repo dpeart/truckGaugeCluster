@@ -18,7 +18,7 @@ void update_ambient_temp_display(int16_t ambient_temp)
         char buf[12];
         snprintf(buf, sizeof(buf), "%d", ambient_temp / INT_SCALING);
         
-        if (objects.ambient_temp) {
+        if (objects.ambient_temp != NULL) {
             lv_label_set_text(objects.ambient_temp, buf);
         }
         s_cached_ambient = ambient_temp;
@@ -30,7 +30,7 @@ void update_heading_display(const char *heading_str)
     if (!heading_str) return;
 
     if (strcmp(heading_str, s_cached_heading) != 0) {
-        if (objects.heading) {
+        if (objects.heading != NULL) {
             lv_label_set_text(objects.heading, heading_str);
         }
         strncpy(s_cached_heading, heading_str, sizeof(s_cached_heading) - 1);
@@ -47,7 +47,7 @@ void update_time_display(uint8_t hour, uint8_t minute)
     snprintf(current_time, sizeof(current_time), "%d:%02d", display_hour, minute);
 
     if (strcmp(current_time, s_cached_time) != 0) {
-        if (objects.time) {
+        if (objects.time != NULL) {
             lv_label_set_text(objects.time, current_time);
         }
         strncpy(s_cached_time, current_time, sizeof(s_cached_time) - 1);
@@ -99,7 +99,7 @@ void update_indicators_display(bool wif, bool washer, bool low_fuel, bool low_ba
         rotation_idx %= active_count;
     }
 
-    // Hide all indicator icons
+    // Hide all indicator icons safely
     for (int i = 0; i < total; i++) {
         if (map[i].obj && *map[i].obj) {
             lv_obj_add_flag(*map[i].obj, LV_OBJ_FLAG_HIDDEN);
@@ -112,12 +112,12 @@ void update_indicators_display(bool wif, bool washer, bool low_fuel, bool low_ba
         if (map[target].obj && *map[target].obj) {
             lv_obj_clear_flag(*map[target].obj, LV_OBJ_FLAG_HIDDEN);
         }
-        if (objects.info) {
+        if (objects.info != NULL) {
             lv_obj_add_flag(objects.info, LV_OBJ_FLAG_HIDDEN);
         }
     } else {
         // Fallback to primary info widget when no alerts active
-        if (objects.info) {
+        if (objects.info != NULL) {
             lv_obj_clear_flag(objects.info, LV_OBJ_FLAG_HIDDEN);
         }
     }

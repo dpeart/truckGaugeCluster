@@ -59,11 +59,10 @@ void action_button_pressed(lv_event_t *e)
     case 2: // Factory Reset
         ESP_LOGI(TAG_UI, "Factory Reset button pressed");
 
-        // 1. Erase NVS (WiFi creds, your settings, OTA flags, etc.)
+        // 1. Erase NVS credentials/settings without re-initializing handles
         ESP_ERROR_CHECK(nvs_flash_erase());
-        ESP_ERROR_CHECK(nvs_flash_init());
 
-        // 2. Force bootloader to boot from factory partition
+        // 2. Force bootloader to boot from factory partition if present
         const esp_partition_t *factory = esp_partition_find_first(
             ESP_PARTITION_TYPE_APP,
             ESP_PARTITION_SUBTYPE_APP_FACTORY,
@@ -79,7 +78,7 @@ void action_button_pressed(lv_event_t *e)
             ESP_LOGE(TAG_UI, "Factory partition not found!");
         }
 
-        // 3. Reboot
+        // 3. Immediate reboot to re-initialize hardware cleanly
         esp_restart();
         break;
 

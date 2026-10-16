@@ -4,7 +4,6 @@
 
 #include "lvgl.h"
 #include "screens.h"
-#include "GaugePacket.h"
 
 #ifdef __cplusplus
 extern "C" {

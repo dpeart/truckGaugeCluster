@@ -2,24 +2,31 @@
 #include "vcan_protocol.h"
 #include "vcan_receiver.h"
 #include "updateUI.h"
+#include "common_ui.h"
 
 #include "esp_log.h"
 #include <cstddef>
+#include <cmath>
 
 static const char *TAG = "small_gauge";
 
 /* Local UI smoothing state */
 static float s_coolant_lerp = 0.0f;
-static float s_oil_lerp     = 0.0f;
-static float s_fuel_lerp    = 0.0f;
+static float s_oil_lerp = 0.0f;
+static float s_fuel_lerp = 0.0f;
+
 static constexpr float LERP_ALPHA = 0.15f;
 
-static inline float lerp_f(float a, float b, float t) {
+static inline float lerp_f(float a, float b, float t)
+{
     return a + (b - a) * t;
 }
 
 extern "C" void small_gauge_init(void)
 {
+    s_coolant_lerp = 0.0f;
+    s_oil_lerp = 0.0f;
+    s_fuel_lerp = 0.0f;
     ESP_LOGI(TAG, "initialized small_gauge");
 }
 
@@ -34,7 +41,7 @@ extern "C" void small_gauge_deinit(void)
  */
 extern "C" void small_gauge_update(void)
 {
-    auto& receiver = vcan::Receiver::instance();
+    auto &receiver = vcan::Receiver::instance();
     uint8_t buf[256];
     uint8_t len = 0;
     uint32_t last_seen_ms = 0;
@@ -79,6 +86,11 @@ extern "C" void small_gauge_update(void)
  */
 extern "C" void small_gauge_draw(void)
 {
+    if (std::isnan(s_coolant_lerp) || std::isnan(s_oil_lerp) || std::isnan(s_fuel_lerp))
+    {
+        return;
+    }
+
     update_coolant_meter(static_cast<int32_t>(s_coolant_lerp));
     update_oil_pressure_meter(static_cast<int32_t>(s_oil_lerp));
     update_fuel_arc(static_cast<int32_t>(s_fuel_lerp));

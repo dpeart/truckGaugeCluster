@@ -5,6 +5,7 @@
 
 #include "esp_log.h"
 #include <cstddef>
+#include <cmath>
 
 static const char *TAG = "small_gauge";
 
@@ -19,6 +20,8 @@ static inline float lerp_f(float a, float b, float t) {
 
 extern "C" void small_gauge_init(void)
 {
+    s_trans_lerp = 0.0f;
+    s_fuel_lerp  = 0.0f;
     ESP_LOGI(TAG, "initialized small_gauge");
 }
 
@@ -67,6 +70,10 @@ extern "C" void small_gauge_update(void)
  */
 extern "C" void small_gauge_draw(void)
 {
+    if (std::isnan(s_trans_lerp) || std::isnan(s_fuel_lerp)) {
+        return;
+    }
+
     update_trans_temp_meter(static_cast<int32_t>(s_trans_lerp));
     update_fuel_pressure_meter(static_cast<int32_t>(s_fuel_lerp));
 }

@@ -9,6 +9,7 @@ set(srcs
     "src/lvgl_lock.c"
     "src/ui_actions.c"
     "src/wifi_ota.c"
+    "src/common_ui.cpp"
 
     # Shared drivers
     "EXIO/TCA9554PWR.c"

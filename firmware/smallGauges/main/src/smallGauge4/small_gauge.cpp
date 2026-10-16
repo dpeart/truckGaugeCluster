@@ -6,6 +6,7 @@
 #include "esp_log.h"
 #include "esp_timer.h"
 #include <cstddef>
+#include <cmath>
 
 static const char *TAG = "small_gauge";
 
@@ -16,6 +17,8 @@ static const float LERP_ALPHA = 0.15f;
 
 extern "C" void small_gauge_init(void)
 {
+    s_oil_lerp = 0.0f;
+    s_boost_lerp = 0.0f;
     ESP_LOGI(TAG, "initialized (boost+oil)");
 }
 
@@ -53,7 +56,7 @@ extern "C" void small_gauge_update(void)
             s_oil_lerp += (oil_val - s_oil_lerp) * LERP_ALPHA;
 
             if (should_log) {
-                ESP_LOGI(TAG, "OIL  -> Raw: %d | Scaled: %.2f | Lerp: %.2f | Passing to UI: %d",
+                ESP_LOGI(TAG, "OIL  -> Raw: %d | Scaled: %.2f | Lerp: %.2f | Passing to UI: %" PRId32,
                          msg->oil_temp, oil_val, s_oil_lerp, static_cast<int32_t>(s_oil_lerp));
             }
         }
@@ -71,7 +74,7 @@ extern "C" void small_gauge_update(void)
             s_boost_lerp += (boost_val - s_boost_lerp) * LERP_ALPHA;
 
             if (should_log) {
-                ESP_LOGI(TAG, "BOOST -> Raw: %d | Scaled: %.2f | Lerp: %.2f | Passing to UI: %d",
+                ESP_LOGI(TAG, "BOOST -> Raw: %d | Scaled: %.2f | Lerp: %.2f | Passing to UI: %" PRId32,
                          msg->boost_pressure, boost_val, s_boost_lerp, static_cast<int32_t>(s_boost_lerp));
             }
         }
@@ -84,6 +87,10 @@ extern "C" void small_gauge_update(void)
  */
 extern "C" void small_gauge_draw(void)
 {
+    if (std::isnan(s_oil_lerp) || std::isnan(s_boost_lerp)) {
+        return;
+    }
+
     update_oil_temp_meter(static_cast<int32_t>(s_oil_lerp));
     update_boost_pressure_meter(static_cast<int32_t>(s_boost_lerp));
 }
