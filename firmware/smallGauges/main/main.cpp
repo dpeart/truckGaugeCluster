@@ -6,6 +6,7 @@
 #include "esp_log.h"
 #include "esp_err.h"
 #include "esp_ota_ops.h"
+#include "esp_timer.h"
 #include "driver/gpio.h"
 
 #include "ota_handler.h"
@@ -46,9 +47,45 @@ static const char *TAG = "MAIN";
 #define STRINGIFY(x) #x
 #define TOSTRING(x) STRINGIFY(x)
 
+// -----------------------------------------------------------------------------
+// OTA rollback: confirm a new image once the display is proven to work.
+// Until confirmed, a reset (crash, watchdog, power loss) makes the bootloader
+// go back to the previous image. ESP-NOW is deliberately not required, so an
+// update installed with the sender off is still confirmed.
+// -----------------------------------------------------------------------------
+static constexpr uint32_t OTA_CONFIRM_AFTER_MS = 5000;  // healthy UI time required
+
+static void ota_confirm_if_healthy(uint32_t ui_ready_ms)
+{
+    static bool s_done = false;
+    if (s_done) return;
+
+    // Only an image the bootloader is waiting on needs confirming.
+    esp_ota_img_states_t state;
+    const esp_partition_t *running = esp_ota_get_running_partition();
+    if (esp_ota_get_state_partition(running, &state) != ESP_OK || state != ESP_OTA_IMG_PENDING_VERIFY)
+    {
+        s_done = true;  // factory image, or already confirmed
+        return;
+    }
+
+    const uint32_t now_ms = (uint32_t)(esp_timer_get_time() / 1000);
+    if (lvgl_flush_done_count == 0 || (now_ms - ui_ready_ms) < OTA_CONFIRM_AFTER_MS)
+        return;
+
+    esp_err_t err = esp_ota_mark_app_valid_cancel_rollback();
+    if (err == ESP_OK)
+        ESP_LOGI(TAG, "OTA image on %s confirmed (UI up %lu ms, %lu flushes)", running->label,
+                 (unsigned long)(now_ms - ui_ready_ms), (unsigned long)lvgl_flush_done_count);
+    else
+        ESP_LOGE(TAG, "Confirming OTA image failed (%s)", esp_err_to_name(err));
+    s_done = true;
+}
+
 static void lvgl_task(void *arg)
 {
     static bool first = true;
+    uint32_t ui_ready_ms = 0;
 
     while (1)
     {
@@ -66,11 +103,16 @@ static void lvgl_task(void *arg)
             }
 
             first = false;
+            ui_ready_ms = (uint32_t)(esp_timer_get_time() / 1000);
             ESP_LOGI("LVGL", "UI ready");
         }
 
         lv_timer_handler();
         lvgl_unlock();
+
+        // Reaching here repeatedly means the LVGL loop is alive.
+        ota_confirm_if_healthy(ui_ready_ms);
+
         vTaskDelay(pdMS_TO_TICKS(10));
     }
 }
@@ -180,12 +222,13 @@ extern "C" void app_main(void)
     }
     ESP_ERROR_CHECK(ret);
 
-    const esp_partition_t *running = esp_ota_get_running_partition();
-    if (running->subtype >= ESP_PARTITION_SUBTYPE_APP_OTA_MIN &&
-        running->subtype <= ESP_PARTITION_SUBTYPE_APP_OTA_MAX)
+    // A new OTA image is confirmed later, from the LVGL task (ota_confirm_if_healthy).
     {
-        ESP_LOGI(TAG, "Running from OTA slot, validating image...");
-        ESP_ERROR_CHECK(esp_ota_mark_app_valid_cancel_rollback());
+        esp_ota_img_states_t state;
+        const esp_partition_t *running = esp_ota_get_running_partition();
+        if (esp_ota_get_state_partition(running, &state) == ESP_OK && state == ESP_OTA_IMG_PENDING_VERIFY)
+            ESP_LOGW(TAG, "New OTA image on %s: confirming once the UI has run %lu ms",
+                     running->label, (unsigned long)OTA_CONFIRM_AFTER_MS);
     }
 
     network_setup();

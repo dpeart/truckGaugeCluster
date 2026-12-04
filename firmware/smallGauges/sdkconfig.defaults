@@ -25,6 +25,12 @@ CONFIG_SPIRAM_TRY_ALLOCATE_WIFI_LWIP=y
 CONFIG_SPIRAM_FETCH_INSTRUCTIONS=y
 CONFIG_SPIRAM_RODATA=y
 
+# --- OTA rollback ---
+# A new OTA image boots as "pending verify"; main.cpp confirms it once LVGL is
+# running. If it resets first, the bootloader returns to the previous image.
+# Changing this requires flashing the bootloader over USB once.
+CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y
+
 # --- Bluetooth: not used (saves RAM and flash) ---
 # CONFIG_BT_ENABLED is not set
 

@@ -19,6 +19,10 @@ extern lv_disp_draw_buf_t disp_buf;
 extern lv_disp_drv_t disp_drv;
 extern lv_disp_t *disp;
 
+// Number of LVGL flushes the LCD has completed (incremented from the SPI ISR).
+// Non-zero proves pixels reached the panel; used to confirm a new OTA image.
+extern volatile uint32_t lvgl_flush_done_count;
+
 void example_lvgl_flush_cb(lv_disp_drv_t *drv, const lv_area_t *area, lv_color_t *color_map);
 void example_lvgl_port_update_callback(lv_disp_drv_t *drv);
 void example_increase_lvgl_tick(void *arg);

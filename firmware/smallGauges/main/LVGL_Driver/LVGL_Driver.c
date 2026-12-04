@@ -44,6 +44,7 @@ void example_increase_lvgl_tick(void *arg)
 // ASYNCHRONOUS CALLBACK: Called when the QSPI DMA finish transferring the pixels
 // 1. Declare the global tracking flag at the top of LVGL_Driver.c
 volatile bool lvgl_flush_in_progress = false;
+volatile uint32_t lvgl_flush_done_count = 0;
 
 // 2. Update your callback function
 // bool notify_lvgl_flush_ready(esp_lcd_panel_io_handle_t panel_io, esp_lcd_panel_io_event_data_t *edata, void *user_ctx)
@@ -69,6 +70,7 @@ bool notify_lvgl_flush_ready(esp_lcd_panel_io_handle_t panel_io, esp_lcd_panel_i
     if (drv != NULL && lvgl_flush_in_progress)
     {
         lvgl_flush_in_progress = false;
+        lvgl_flush_done_count++;
         lv_disp_flush_ready(drv);
     }
 
