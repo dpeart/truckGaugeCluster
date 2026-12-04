@@ -19,7 +19,7 @@ set(srcs
     "Touch_Driver/esp_lcd_touch/esp_lcd_touch.c"
     "Touch_Driver/CST816.c"
     "LVGL_Driver/LVGL_Driver.c"
-    "LVGL_UI/LVGL_Example.c"
+    # "LVGL_UI/LVGL_Example.c"  # Waveshare demo UI; unused, and needs Wireless.h
     # "LVGL_UI/LVGL_Music.c"
     # "SD_Card/SD_MMC.c"
     "I2C_Driver/I2C_Driver.c"
@@ -27,7 +27,7 @@ set(srcs
     "QMI8658/QMI8658.c"
     "BAT_Driver/BAT_Driver.c"
     "PWR_Key/PWR_Key.c"
-    "Wireless/Wireless.c"
+    # "Wireless/Wireless.c"  # BLE/Wi-Fi scan demo; Bluetooth is disabled
 )
 
 # Base include directories
@@ -47,7 +47,6 @@ set(include_dirs
     "QMI8658"
     "BAT_Driver"
     "PWR_Key"
-    "Wireless"
     "src"
     "."
 )

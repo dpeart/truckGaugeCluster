@@ -58,6 +58,10 @@ volatile bool lvgl_flush_in_progress = false;
 //     return false; // Return false as required by esp_lcd panel IO event callback signatures
 // }
 
+// Runs from the SPI ISR. It lives in flash, which is safe only because the SPI
+// interrupt is not IRAM (bus intr_flags = 0, CONFIG_SPI_MASTER_ISR_IN_IRAM off):
+// it is held off while the flash cache is disabled. Don't add ESP_INTR_FLAG_IRAM
+// to the LCD bus without moving this (and lv_disp_flush_ready) into IRAM.
 bool notify_lvgl_flush_ready(esp_lcd_panel_io_handle_t panel_io, esp_lcd_panel_io_event_data_t *edata, void *user_ctx)
 {
     lv_disp_drv_t *drv = (lv_disp_drv_t *)user_ctx;

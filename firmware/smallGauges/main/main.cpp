@@ -12,13 +12,11 @@
 #include "ST77916.h"
 #include "PCF85063.h"
 #include "QMI8658.h"
-#include "Wireless.h"
 #include "TCA9554PWR.h"
 #include "BAT_Driver.h"
 #include "PWR_Key.h"
 
-#define LV_CONF_INCLUDE_SIMPLE
-#include "lv_conf.h"
+// LVGL is configured through Kconfig (CONFIG_LV_CONF_SKIP=y); there is no lv_conf.h.
 #include "lvgl.h"
 #include "LVGL_Driver.h"
 
