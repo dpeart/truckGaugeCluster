@@ -33,6 +33,8 @@ typedef struct _objects_t {
     lv_obj_t *reboot;
     lv_obj_t *obj5;
     lv_obj_t *reset;
+    lv_obj_t *obj6;
+    lv_obj_t *change_gauge;
 } objects_t;
 
 extern objects_t objects;

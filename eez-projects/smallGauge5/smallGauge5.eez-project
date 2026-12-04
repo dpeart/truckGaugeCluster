@@ -15,11 +15,14 @@
       "displayHeight": 360,
       "circularDisplay": true,
       "displayBorderRadius": 0,
-      "colorFormat": "BGR",
+      "colorBpp": "16",
+      "bitmapColorFormat": "BGR",
       "resourceFiles": [],
       "hiddenWidgetLines": "dimmed",
       "dimmedLinesOpacity": "20",
-      "embedFonts": true
+      "embedBitmaps": true,
+      "embedFonts": true,
+      "cacheFonts": false
     },
     "build": {
       "objID": "72794a43-a0fc-13c2-7eb5-67dd952141a4",
@@ -233,7 +236,8 @@
                   "text": "NW",
                   "textType": "literal",
                   "longMode": "WRAP",
-                  "recolor": false
+                  "recolor": false,
+                  "useStaticText": true
                 },
                 {
                   "objID": "40fff244-14be-4c12-e4c0-9591b529e9fa",
@@ -286,7 +290,8 @@
                   "text": "12:00",
                   "textType": "literal",
                   "longMode": "WRAP",
-                  "recolor": false
+                  "recolor": false,
+                  "useStaticText": true
                 },
                 {
                   "objID": "e323c474-2d6a-4b97-c24d-2c6b35d9c319",
@@ -339,7 +344,8 @@
                   "text": "120",
                   "textType": "literal",
                   "longMode": "WRAP",
-                  "recolor": false
+                  "recolor": false,
+                  "useStaticText": true
                 },
                 {
                   "objID": "b3129be9-2b1b-4103-b319-537a15628fce",
@@ -391,7 +397,8 @@
                   "text": "°F",
                   "textType": "literal",
                   "longMode": "WRAP",
-                  "recolor": false
+                  "recolor": false,
+                  "useStaticText": true
                 }
               ],
               "widgetFlags": "CLICK_FOCUSABLE|GESTURE_BUBBLE|PRESS_LOCK|SCROLLABLE|SCROLL_CHAIN_HOR|SCROLL_CHAIN_VER|SCROLL_ELASTIC|SCROLL_MOMENTUM|SCROLL_WITH_ARROW|SNAPPABLE",
@@ -484,7 +491,8 @@
                   "text": "Water In Fuel",
                   "textType": "literal",
                   "longMode": "WRAP",
-                  "recolor": false
+                  "recolor": false,
+                  "useStaticText": true
                 },
                 {
                   "objID": "c6fff82a-168f-4a0f-f579-bbb9859ffd2b",
@@ -526,7 +534,7 @@
                       "MAIN": {
                         "DEFAULT": {
                           "img_recolor": "#ff0000",
-                          "img_recolor_opa": 1255
+                          "img_recolor_opa": 255
                         }
                       }
                     }
@@ -636,7 +644,8 @@
                   "text": "Low Washer Fluid",
                   "textType": "literal",
                   "longMode": "WRAP",
-                  "recolor": false
+                  "recolor": false,
+                  "useStaticText": true
                 },
                 {
                   "objID": "703fa961-1fc6-4cf7-edff-b66f1dece645",
@@ -678,7 +687,7 @@
                       "MAIN": {
                         "DEFAULT": {
                           "img_recolor": "#ff0000",
-                          "img_recolor_opa": 1255
+                          "img_recolor_opa": 255
                         }
                       }
                     }
@@ -788,7 +797,8 @@
                   "text": "Low Fuel",
                   "textType": "literal",
                   "longMode": "WRAP",
-                  "recolor": false
+                  "recolor": false,
+                  "useStaticText": true
                 },
                 {
                   "objID": "9593bba2-8495-4945-db87-7d023244e043",
@@ -830,7 +840,7 @@
                       "MAIN": {
                         "DEFAULT": {
                           "img_recolor": "#ff0000",
-                          "img_recolor_opa": 1255
+                          "img_recolor_opa": 255
                         }
                       }
                     }
@@ -940,7 +950,8 @@
                   "text": "Engine Temp",
                   "textType": "literal",
                   "longMode": "WRAP",
-                  "recolor": false
+                  "recolor": false,
+                  "useStaticText": true
                 },
                 {
                   "objID": "5ec1770f-08ac-43c4-af74-90399d7e0c22",
@@ -982,7 +993,7 @@
                       "MAIN": {
                         "DEFAULT": {
                           "img_recolor": "#ff0000",
-                          "img_recolor_opa": 1255
+                          "img_recolor_opa": 255
                         }
                       }
                     }
@@ -1092,7 +1103,8 @@
                   "text": "Battery Voltage",
                   "textType": "literal",
                   "longMode": "WRAP",
-                  "recolor": false
+                  "recolor": false,
+                  "useStaticText": true
                 },
                 {
                   "objID": "e86ee2f0-ee86-41b2-9476-3fb08f60181c",
@@ -1134,7 +1146,7 @@
                       "MAIN": {
                         "DEFAULT": {
                           "img_recolor": "#ff0000",
-                          "img_recolor_opa": 1255
+                          "img_recolor_opa": 255
                         }
                       }
                     }
@@ -1250,7 +1262,8 @@
                   "text": "",
                   "textType": "literal",
                   "longMode": "WRAP",
-                  "recolor": false
+                  "recolor": false,
+                  "useStaticText": true
                 }
               ],
               "widgetFlags": "CLICK_FOCUSABLE|GESTURE_BUBBLE|PRESS_LOCK|SCROLL_CHAIN_HOR|SCROLL_CHAIN_VER|SCROLL_ELASTIC|SCROLL_MOMENTUM|SCROLL_ON_FOCUS|SCROLL_WITH_ARROW|SNAPPABLE",
@@ -1394,7 +1407,7 @@
               "objID": "a6044f5c-4381-456f-e07a-e47713791b53",
               "type": "LVGLButtonWidget",
               "left": 105,
-              "top": 66,
+              "top": 40,
               "width": 150,
               "height": 50,
               "customInputs": [],
@@ -1470,7 +1483,8 @@
                   "text": "OTA",
                   "textType": "literal",
                   "longMode": "WRAP",
-                  "recolor": false
+                  "recolor": false,
+                  "useStaticText": true
                 }
               ],
               "widgetFlags": "CLICK_FOCUSABLE|GESTURE_BUBBLE|PRESS_LOCK|SCROLL_CHAIN_HOR|SCROLL_CHAIN_VER|SCROLL_ELASTIC|SCROLL_MOMENTUM|SCROLL_ON_FOCUS|SCROLL_WITH_ARROW|SNAPPABLE",
@@ -1501,7 +1515,7 @@
               "objID": "ac847fef-c314-4890-82cb-87f02d59c63b",
               "type": "LVGLButtonWidget",
               "left": 102,
-              "top": 155,
+              "top": 115,
               "width": 156,
               "height": 50,
               "customInputs": [],
@@ -1577,7 +1591,8 @@
                   "text": "Reboot",
                   "textType": "literal",
                   "longMode": "WRAP",
-                  "recolor": false
+                  "recolor": false,
+                  "useStaticText": true
                 }
               ],
               "widgetFlags": "CLICK_FOCUSABLE|GESTURE_BUBBLE|PRESS_LOCK|SCROLL_CHAIN_HOR|SCROLL_CHAIN_VER|SCROLL_ELASTIC|SCROLL_MOMENTUM|SCROLL_ON_FOCUS|SCROLL_WITH_ARROW|SNAPPABLE",
@@ -1608,7 +1623,7 @@
               "objID": "553e9540-9aee-4739-cc58-8de70f6d24c6",
               "type": "LVGLButtonWidget",
               "left": 105,
-              "top": 244,
+              "top": 190,
               "width": 149,
               "height": 50,
               "customInputs": [],
@@ -1684,7 +1699,8 @@
                   "text": "Reset",
                   "textType": "literal",
                   "longMode": "WRAP",
-                  "recolor": false
+                  "recolor": false,
+                  "useStaticText": true
                 }
               ],
               "widgetFlags": "CLICK_FOCUSABLE|GESTURE_BUBBLE|PRESS_LOCK|SCROLL_CHAIN_HOR|SCROLL_CHAIN_VER|SCROLL_ELASTIC|SCROLL_MOMENTUM|SCROLL_ON_FOCUS|SCROLL_WITH_ARROW|SNAPPABLE",
@@ -1700,6 +1716,114 @@
               "states": "",
               "localStyles": {
                 "objID": "6e38110d-472c-4464-886b-c89460be46c9",
+                "definition": {
+                  "MAIN": {
+                    "DEFAULT": {
+                      "bg_color": "#ff7a00"
+                    }
+                  }
+                }
+              },
+              "group": "",
+              "groupIndex": 0
+            },
+            {
+              "objID": "30e70fc5-297f-4b97-d0d5-3c5a2656d8e9",
+              "type": "LVGLButtonWidget",
+              "left": 105,
+              "top": 265,
+              "width": 149,
+              "height": 50,
+              "customInputs": [],
+              "customOutputs": [],
+              "style": {
+                "objID": "eef1adca-5978-408a-c9a9-6ea65b75e8c9",
+                "useStyle": "default",
+                "conditionalStyles": [],
+                "childStyles": []
+              },
+              "timeline": [],
+              "eventHandlers": [
+                {
+                  "objID": "27bcc0c3-cf7c-4d98-c4ba-3519957bd18e",
+                  "eventName": "PRESSED",
+                  "handlerType": "action",
+                  "action": "button_pressed",
+                  "userData": 3
+                }
+              ],
+              "leftUnit": "px",
+              "topUnit": "px",
+              "widthUnit": "px",
+              "heightUnit": "px",
+              "children": [
+                {
+                  "objID": "8bf66552-f2b9-4dc1-d549-13af3fd9fab5",
+                  "type": "LVGLLabelWidget",
+                  "left": 0,
+                  "top": 0,
+                  "width": 126,
+                  "height": 54,
+                  "customInputs": [],
+                  "customOutputs": [],
+                  "style": {
+                    "objID": "a15713fb-e745-400c-ad12-0aa7a6443832",
+                    "useStyle": "default",
+                    "conditionalStyles": [],
+                    "childStyles": []
+                  },
+                  "timeline": [],
+                  "eventHandlers": [],
+                  "identifier": "change_gauge",
+                  "leftUnit": "px",
+                  "topUnit": "px",
+                  "widthUnit": "content",
+                  "heightUnit": "content",
+                  "children": [],
+                  "widgetFlags": "CLICK_FOCUSABLE|GESTURE_BUBBLE|PRESS_LOCK|SCROLLABLE|SCROLL_CHAIN_HOR|SCROLL_CHAIN_VER|SCROLL_ELASTIC|SCROLL_MOMENTUM|SCROLL_WITH_ARROW|SNAPPABLE",
+                  "hiddenFlagType": "literal",
+                  "clickableFlagType": "literal",
+                  "flagScrollbarMode": "",
+                  "flagScrollDirection": "",
+                  "scrollSnapX": "",
+                  "scrollSnapY": "",
+                  "checkedStateType": "literal",
+                  "disabledStateType": "literal",
+                  "states": "",
+                  "localStyles": {
+                    "objID": "558677c2-6d03-4d0b-ef49-e50c5db676fd",
+                    "definition": {
+                      "MAIN": {
+                        "DEFAULT": {
+                          "align": "CENTER",
+                          "text_color": "#000000",
+                          "text_font": "Roboto-Condensed-50"
+                        }
+                      }
+                    }
+                  },
+                  "group": "",
+                  "groupIndex": 0,
+                  "text": "Gauge",
+                  "textType": "literal",
+                  "longMode": "WRAP",
+                  "recolor": false,
+                  "useStaticText": true
+                }
+              ],
+              "widgetFlags": "CLICK_FOCUSABLE|GESTURE_BUBBLE|PRESS_LOCK|SCROLL_CHAIN_HOR|SCROLL_CHAIN_VER|SCROLL_ELASTIC|SCROLL_MOMENTUM|SCROLL_ON_FOCUS|SCROLL_WITH_ARROW|SNAPPABLE",
+              "hiddenFlagType": "literal",
+              "clickableFlag": true,
+              "clickableFlagType": "literal",
+              "flagScrollbarMode": "",
+              "flagScrollDirection": "",
+              "scrollSnapX": "",
+              "scrollSnapY": "",
+              "checkedStateType": "literal",
+              "disabledStateType": "literal",
+              "states": "",
+              "localStyles": {
+                "objID": "843973b0-6d76-407e-ec61-3ba1943cf639",
                 "definition": {
                   "MAIN": {
                     "DEFAULT": {
@@ -1775,6 +1899,7 @@
       "glyphs": [],
       "lvglRanges": "32-127, 176",
       "lvglSymbols": "",
+      "lvglAdditionalSources": [],
       "lvglGlyphs": {
         "encodings": [
           {
@@ -1806,6 +1931,7 @@
       "glyphs": [],
       "lvglRanges": "32-127, 176",
       "lvglSymbols": "",
+      "lvglAdditionalSources": [],
       "lvglGlyphs": {
         "encodings": [
           {
@@ -1838,6 +1964,7 @@
       "glyphs": [],
       "lvglRanges": "32-127, 176",
       "lvglSymbols": "",
+      "lvglAdditionalSources": [],
       "lvglGlyphs": {
         "encodings": [
           {
@@ -1866,6 +1993,7 @@
       "glyphs": [],
       "lvglRanges": "32-127",
       "lvglSymbols": "",
+      "lvglAdditionalSources": [],
       "lvglGlyphs": {
         "encodings": [
           {
@@ -1894,6 +2022,7 @@
       "glyphs": [],
       "lvglRanges": "32-127,176",
       "lvglSymbols": "",
+      "lvglAdditionalSources": [],
       "lvglGlyphs": {
         "encodings": [
           {
@@ -1922,6 +2051,7 @@
       "glyphs": [],
       "lvglRanges": "32-127",
       "lvglSymbols": "",
+      "lvglAdditionalSources": [],
       "lvglGlyphs": {
         "encodings": [
           {
@@ -1950,6 +2080,7 @@
       "glyphs": [],
       "lvglRanges": "32-127",
       "lvglSymbols": "",
+      "lvglAdditionalSources": [],
       "lvglGlyphs": {
         "encodings": [
           {
