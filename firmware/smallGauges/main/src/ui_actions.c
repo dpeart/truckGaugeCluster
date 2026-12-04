@@ -1,9 +1,6 @@
 #include "esp_log.h"
 #include "lvgl.h"
 #include "screens.h"
-#include "esp_system.h"
-#include "esp_ota_ops.h"
-#include "nvs_flash.h"
 #include "wifi_ota.h"
 
 static const char *TAG_UI = "UI";
@@ -38,48 +35,21 @@ void action_button_pressed(lv_event_t *e)
     switch (id)
     {
 
+    // These run on the LVGL task with the LVGL lock held, so they only queue
+    // the work for the Wi-Fi control task and return straight away.
     case 0: // OTA toggle
-        if (g_ota_mode_enabled)
-        {
-            ESP_LOGI(TAG_UI, "OTA button pressed: exiting OTA mode");
-            exit_ota_mode();
-        }
-        else
-        {
-            ESP_LOGI(TAG_UI, "OTA button pressed: entering OTA mode");
-            enter_ota_mode();
-        }
+        ESP_LOGI(TAG_UI, "OTA button pressed: %s OTA mode", g_ota_mode_enabled ? "exiting" : "entering");
+        wifi_ota_post(WIFI_CMD_OTA_TOGGLE);
         break;
 
     case 1: // Reboot
         ESP_LOGI(TAG_UI, "Reboot button pressed");
-        esp_restart();
+        wifi_ota_post(WIFI_CMD_REBOOT);
         break;
 
-    case 2: // Factory Reset
+    case 2: // Factory Reset: forget Wi-Fi credentials only, keep firmware
         ESP_LOGI(TAG_UI, "Factory Reset button pressed");
-
-        // 1. Erase NVS credentials/settings without re-initializing handles
-        ESP_ERROR_CHECK(nvs_flash_erase());
-
-        // 2. Force bootloader to boot from factory partition if present
-        const esp_partition_t *factory = esp_partition_find_first(
-            ESP_PARTITION_TYPE_APP,
-            ESP_PARTITION_SUBTYPE_APP_FACTORY,
-            NULL);
-
-        if (factory)
-        {
-            ESP_LOGI(TAG_UI, "Setting boot partition to factory: %s", factory->label);
-            ESP_ERROR_CHECK(esp_ota_set_boot_partition(factory));
-        }
-        else
-        {
-            ESP_LOGE(TAG_UI, "Factory partition not found!");
-        }
-
-        // 3. Immediate reboot to re-initialize hardware cleanly
-        esp_restart();
+        wifi_ota_post(WIFI_CMD_RESET_PROVISIONING);
         break;
 
     default:

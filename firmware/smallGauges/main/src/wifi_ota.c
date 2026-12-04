@@ -12,6 +12,8 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "freertos/semphr.h"
+#include "freertos/queue.h"
+#include "esp_system.h"
 #include <stdatomic.h>
 
 #include "ota_handler.h"
@@ -28,9 +30,14 @@ static esp_netif_t *sta_netif = NULL;
 static volatile _Atomic app_wifi_state_t s_current_wifi_state = ATOMIC_VAR_INIT(APP_WIFI_STATE_INIT);
 static SemaphoreHandle_t s_wifi_state_mutex = NULL;
 
+// Provisioning-manager state. Only touched from the control task (and from
+// set_wifi_mode, which runs there), so it needs no extra locking.
 static bool s_prov_mgr_initialized = false;
 static bool s_prov_mgr_running = false;
 bool g_ota_mode_enabled = false;
+
+static QueueHandle_t s_cmd_queue = NULL;
+static void wifi_control_task(void *arg);
 
 static void setup_mdns(void)
 {
@@ -81,6 +88,16 @@ static void stop_webserver(void)
 
 void set_wifi_mode(app_wifi_state_t new_state);
 
+// ESP-NOW telemetry: STA mode, fixed channel, no power save. Caller holds the state mutex.
+static void start_espnow_mode(void)
+{
+    ESP_LOGI(TAG, "Wi-Fi: ESP-NOW telemetry mode");
+    esp_wifi_set_mode(WIFI_MODE_STA);
+    esp_wifi_start();
+    esp_wifi_set_channel(1, WIFI_SECOND_CHAN_NONE);
+    esp_wifi_set_ps(WIFI_PS_NONE);
+}
+
 static void wifi_event_handler(void *arg, esp_event_base_t event_base,
                                int32_t event_id, void *event_data)
 {
@@ -117,15 +134,9 @@ static void wifi_event_handler(void *arg, esp_event_base_t event_base,
         }
         else if (event_id == WIFI_PROV_CRED_FAIL)
         {
-            ESP_LOGW(TAG, "Provisioning failed. Resetting provisioning state.");
-
-            wifi_prov_mgr_stop_provisioning();
-            wifi_prov_mgr_reset_provisioning();
-            wifi_prov_mgr_deinit();
-            s_prov_mgr_initialized = false;
-            s_prov_mgr_running = false;
-
-            set_wifi_mode(APP_WIFI_STATE_ESP_NOW_ONLY);
+            // Don't stop Wi-Fi from inside its own event handler: hand it to the control task.
+            ESP_LOGW(TAG, "Provisioning failed. Returning to ESP-NOW mode.");
+            wifi_ota_post(WIFI_CMD_PROV_FAILED);
         }
     }
 }
@@ -148,11 +159,7 @@ void set_wifi_mode(app_wifi_state_t new_state)
         break;
 
     case APP_WIFI_STATE_ESP_NOW_ONLY:
-        ESP_LOGI(TAG, "Wi-Fi: ESP-NOW telemetry mode");
-        esp_wifi_set_mode(WIFI_MODE_STA);
-        esp_wifi_start();
-        esp_wifi_set_channel(1, WIFI_SECOND_CHAN_NONE);
-        esp_wifi_set_ps(WIFI_PS_NONE);
+        start_espnow_mode();
         break;
 
     case APP_WIFI_STATE_PROVISIONING:
@@ -162,17 +169,33 @@ void set_wifi_mode(app_wifi_state_t new_state)
             .scheme = wifi_prov_scheme_softap,
             .scheme_event_handler = WIFI_PROV_EVENT_HANDLER_NONE};
 
+        esp_err_t err = ESP_OK;
         if (!s_prov_mgr_initialized)
         {
-            ESP_ERROR_CHECK(wifi_prov_mgr_init(config));
-            s_prov_mgr_initialized = true;
+            err = wifi_prov_mgr_init(config);
+            if (err == ESP_OK)
+                s_prov_mgr_initialized = true;
         }
 
-        ESP_ERROR_CHECK(wifi_prov_mgr_start_provisioning(
-            WIFI_PROV_SECURITY_1,
-            PROV_POP,
-            PROV_SSID,
-            NULL));
+        if (err == ESP_OK)
+        {
+            err = wifi_prov_mgr_start_provisioning(WIFI_PROV_SECURITY_1, PROV_POP, PROV_SSID, NULL);
+        }
+
+        if (err != ESP_OK)
+        {
+            // Stay usable as a gauge rather than aborting.
+            ESP_LOGE(TAG, "Provisioning start failed (%s); back to ESP-NOW mode", esp_err_to_name(err));
+            if (s_prov_mgr_initialized)
+            {
+                wifi_prov_mgr_deinit();
+                s_prov_mgr_initialized = false;
+            }
+            g_ota_mode_enabled = false;
+            atomic_store(&s_current_wifi_state, APP_WIFI_STATE_ESP_NOW_ONLY);
+            start_espnow_mode();
+            break;
+        }
 
         s_prov_mgr_running = true;
         break;
@@ -202,6 +225,13 @@ void network_setup(void)
         s_wifi_state_mutex = xSemaphoreCreateMutex();
     }
 
+    if (s_cmd_queue == NULL) {
+        s_cmd_queue = xQueueCreate(4, sizeof(wifi_cmd_t));
+        configASSERT(s_cmd_queue);
+        BaseType_t ok = xTaskCreate(wifi_control_task, "wifi_ctrl", 4096, NULL, 4, NULL);
+        configASSERT(ok == pdPASS);
+    }
+
     ESP_ERROR_CHECK(esp_netif_init());
     ESP_ERROR_CHECK(esp_event_loop_create_default());
     sta_netif = esp_netif_create_default_wifi_sta();
@@ -219,7 +249,7 @@ void init_wifi_state_machine(void)
     set_wifi_mode(APP_WIFI_STATE_ESP_NOW_ONLY);
 }
 
-void enter_ota_mode(void)
+static void enter_ota_mode(void)
 {
     g_ota_mode_enabled = true;
 
@@ -261,21 +291,103 @@ void enter_ota_mode(void)
     set_wifi_mode(APP_WIFI_STATE_CONNECTED);
 }
 
-void exit_ota_mode(void)
+// Stop a running provisioning service, if any, and forget partial credentials.
+static void stop_provisioning(void)
+{
+    if (s_prov_mgr_running)
+    {
+        wifi_prov_mgr_stop_provisioning();
+        wifi_prov_mgr_reset_provisioning();
+        s_prov_mgr_running = false;
+    }
+    if (s_prov_mgr_initialized)
+    {
+        wifi_prov_mgr_deinit();
+        s_prov_mgr_initialized = false;
+    }
+}
+
+static void exit_ota_mode(void)
 {
     g_ota_mode_enabled = false;
 
     if (s_prov_mgr_running)
     {
         ESP_LOGW(TAG, "OTA exit requested — stopping active provisioning service");
-        wifi_prov_mgr_stop_provisioning();
-        wifi_prov_mgr_reset_provisioning();
-        wifi_prov_mgr_deinit();
-        s_prov_mgr_initialized = false;
-        s_prov_mgr_running = false;
     }
+    stop_provisioning();
 
     set_wifi_mode(APP_WIFI_STATE_ESP_NOW_ONLY);
+}
+
+// Factory reset: forget the Wi-Fi credentials only. The firmware, its boot
+// partition and other NVS settings are kept. After the reboot the gauge runs in
+// ESP-NOW mode; pressing OTA starts provisioning again (no credentials stored).
+static void reset_provisioning_and_reboot(void)
+{
+    ESP_LOGW(TAG, "Factory reset: clearing Wi-Fi credentials");
+    stop_provisioning();
+
+    esp_err_t err = wifi_prov_mgr_reset_provisioning();  // esp_wifi_restore()
+    if (err != ESP_OK)
+    {
+        ESP_LOGE(TAG, "Clearing Wi-Fi credentials failed (%s)", esp_err_to_name(err));
+    }
+
+    vTaskDelay(pdMS_TO_TICKS(200));  // let the log drain
+    esp_restart();
+}
+
+static void wifi_control_task(void *arg)
+{
+    wifi_cmd_t cmd;
+    while (true)
+    {
+        if (xQueueReceive(s_cmd_queue, &cmd, portMAX_DELAY) != pdTRUE)
+            continue;
+
+        switch (cmd)
+        {
+        case WIFI_CMD_OTA_TOGGLE:
+            if (g_ota_mode_enabled)
+                exit_ota_mode();
+            else
+                enter_ota_mode();
+            break;
+
+        case WIFI_CMD_REBOOT:
+            ESP_LOGI(TAG, "Reboot requested");
+            vTaskDelay(pdMS_TO_TICKS(200));
+            esp_restart();
+            break;
+
+        case WIFI_CMD_RESET_PROVISIONING:
+            reset_provisioning_and_reboot();
+            break;
+
+        case WIFI_CMD_PROV_FAILED:
+            g_ota_mode_enabled = false;
+            stop_provisioning();
+            set_wifi_mode(APP_WIFI_STATE_ESP_NOW_ONLY);
+            break;
+
+        default:
+            ESP_LOGW(TAG, "Unknown Wi-Fi command %d", (int)cmd);
+            break;
+        }
+    }
+}
+
+esp_err_t wifi_ota_post(wifi_cmd_t cmd)
+{
+    if (s_cmd_queue == NULL)
+        return ESP_ERR_INVALID_STATE;
+    if (xQueueSend(s_cmd_queue, &cmd, 0) != pdTRUE)
+    {
+        ESP_LOGW(TAG, "Wi-Fi command %d dropped: queue full", (int)cmd);
+        return ESP_ERR_NO_MEM;
+    }
+    return ESP_OK;
 }
 
 app_wifi_state_t get_wifi_state(void)

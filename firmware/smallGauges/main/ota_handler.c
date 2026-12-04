@@ -3,12 +3,15 @@
 #include "freertos/task.h"
 #include "esp_system.h"
 #include "ota_handler.h"
-#include "nvs_flash.h"
+#include "wifi_ota.h"
 #include "esp_http_server.h"
 #include "esp_ota_ops.h"
 #include "esp_log.h"
 
 static const char *TAG = "OTA";
+
+// Consecutive socket timeouts tolerated during an upload before giving up.
+#define OTA_MAX_RECV_TIMEOUTS 5
 
 /* Simple HTML upload form */
 static const char* upload_html = 
@@ -44,13 +47,27 @@ static const char* upload_html =
     "    xhr.open('POST', '/reset', true);"
     "    xhr.onload = function() {"
     "      document.getElementById('prg').innerHTML = xhr.responseText;"
-    "      alert('Device is resetting. Connect to the Setup AP to re-provision.');"
+    "      alert('Wi-Fi settings cleared. After the reboot, press OTA on the gauge to set up Wi-Fi again.');"
     "    };"
     "    xhr.send();"
     "  }"
     "}"
     "</script>"
     "</body></html>";
+
+// Read and discard the rest of a failed upload. Closing with unread data in
+// the socket makes lwIP send a reset, and the client often loses our error reply.
+static void drain_request(httpd_req_t *req, int remaining, char *buf, size_t buf_len)
+{
+    int timeouts = 0;
+    while (remaining > 0) {
+        int n = httpd_req_recv(req, buf, MIN(remaining, (int)buf_len));
+        if (n == HTTPD_SOCK_ERR_TIMEOUT && ++timeouts <= OTA_MAX_RECV_TIMEOUTS) continue;
+        if (n <= 0) break;
+        timeouts = 0;
+        remaining -= n;
+    }
+}
 
 static esp_err_t ota_get_handler(httpd_req_t *req) {
     httpd_resp_set_type(req, "text/html");
@@ -82,33 +99,40 @@ static esp_err_t ota_post_handler(httpd_req_t *req)
 
     char buf[1024];
     int remaining = req->content_len;
+    int timeouts = 0;
 
     while (remaining > 0) {
         int recv_len = httpd_req_recv(req, buf, MIN(remaining, sizeof(buf)));
         if (recv_len <= 0) {
-            if (recv_len == HTTPD_SOCK_ERR_TIMEOUT) {
-                ESP_LOGW(TAG, "OTA recv timeout, retrying...");
+            if (recv_len == HTTPD_SOCK_ERR_TIMEOUT && ++timeouts <= OTA_MAX_RECV_TIMEOUTS) {
+                ESP_LOGW(TAG, "OTA recv timeout, retrying (%d/%d)...", timeouts, OTA_MAX_RECV_TIMEOUTS);
                 continue;
             }
-            ESP_LOGE(TAG, "OTA receive failed (%d)", recv_len);
-            esp_ota_end(ota_handle);
+            ESP_LOGE(TAG, "OTA receive failed (%d) with %d bytes left", recv_len, remaining);
+            esp_ota_abort(ota_handle);
+            httpd_resp_send_err(req, HTTPD_408_REQ_TIMEOUT, "Upload interrupted; nothing was installed");
             return ESP_FAIL;
         }
+        timeouts = 0;
 
         err = esp_ota_write(ota_handle, buf, recv_len);
         if (err != ESP_OK) {
+            // ESP_ERR_OTA_VALIDATE_FAILED here usually means the file is not an app image.
             ESP_LOGE(TAG, "esp_ota_write failed (%s)", esp_err_to_name(err));
-            esp_ota_end(ota_handle);
+            esp_ota_abort(ota_handle);
+            drain_request(req, remaining - recv_len, buf, sizeof(buf));
+            httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "Write failed; is this a gauge .bin file?");
             return ESP_FAIL;
         }
         remaining -= recv_len;
     }
 
     ESP_LOGI(TAG, "All data received, calling esp_ota_end");
-    err = esp_ota_end(ota_handle);
+    err = esp_ota_end(ota_handle);  // frees the handle even on failure
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "esp_ota_end failed (%s)", esp_err_to_name(err));
-        httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "OTA End failed");
+        httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR,
+                            err == ESP_ERR_OTA_VALIDATE_FAILED ? "Image is corrupt or invalid" : "OTA End failed");
         return ESP_FAIL;
     }
 
@@ -133,11 +157,11 @@ static esp_err_t reset_handler(httpd_req_t *req)
 {
     ESP_LOGW(TAG, "Factory reset requested via web...");
     httpd_resp_set_hdr(req, "Connection", "close");
-    httpd_resp_sendstr(req, "Provisioning cleared. Rebooting to Setup Mode...");
-    vTaskDelay(pdMS_TO_TICKS(1000));
-    
-    nvs_flash_erase();
-    esp_restart();
+    httpd_resp_sendstr(req, "Wi-Fi settings cleared. Rebooting...");
+    vTaskDelay(pdMS_TO_TICKS(1000));  // let the response reach the browser
+
+    // Clears only the Wi-Fi credentials, then reboots (on the Wi-Fi control task).
+    wifi_ota_post(WIFI_CMD_RESET_PROVISIONING);
     return ESP_OK;
 }
 
