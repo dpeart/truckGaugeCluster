@@ -30,6 +30,14 @@ static inline uint32_t now_ms(void) {
     return static_cast<uint32_t>(esp_timer_get_time() / 1000ULL);
 }
 
+/* A PGN older than this is treated as missing: its warnings are suppressed. */
+static constexpr uint32_t PGN_FRESH_MS = 2000;
+
+static inline bool is_fresh(uint32_t last_seen_ms, uint32_t now) {
+    // Signed so a frame stamped just after 'now' was sampled still counts as fresh.
+    return static_cast<int32_t>(now - last_seen_ms) <= static_cast<int32_t>(PGN_FRESH_MS);
+}
+
 extern "C" void small_gauge_init(void)
 {
     s_ambient_temp = 0;
@@ -62,12 +70,17 @@ extern "C" void small_gauge_update(void)
     uint8_t len = 0;
     uint32_t last_seen_ms = 0;
     uint32_t latest_rx_ms = 0;
+    const uint32_t now = now_ms();
 
-    // Default status values for evaluation
+    // Values feeding the warnings. Each *_ok flag is set only when that
+    // PGN is present, long enough and fresh, so missing data never trips a warning.
     int16_t  coolant_temp  = 0;
     int16_t  fuel_level    = 0;
     int16_t  battery_level = 0;
     uint16_t digital_pins  = 0;
+    bool coolant_ok = false;
+    bool dig_ok     = false;
+    bool batt_ok    = false;
 
     // 1. Coolant Temp (PGN_ENGINE_CORE)
     if (receiver.getLastPayload(PGN_ENGINE_CORE, buf, &len, &last_seen_ms) == ESP_OK)
@@ -77,6 +90,7 @@ extern "C" void small_gauge_update(void)
         {
             const auto *msg = reinterpret_cast<const pgn_engine_core_t *>(buf);
             coolant_temp = msg->coolant_temp;
+            coolant_ok   = is_fresh(last_seen_ms, now);
             if (last_seen_ms > latest_rx_ms) latest_rx_ms = last_seen_ms;
         }
     }
@@ -90,6 +104,7 @@ extern "C" void small_gauge_update(void)
             const auto *msg = reinterpret_cast<const pgn_exhaust_dig_t *>(buf);
             fuel_level   = msg->fuel_level;
             digital_pins = msg->digital_pins;
+            dig_ok       = is_fresh(last_seen_ms, now);
             if (last_seen_ms > latest_rx_ms) latest_rx_ms = last_seen_ms;
         }
     }
@@ -102,6 +117,7 @@ extern "C" void small_gauge_update(void)
         {
             const auto *msg = reinterpret_cast<const pgn_pressures_t *>(buf);
             battery_level = msg->battery_level;
+            batt_ok       = is_fresh(last_seen_ms, now);
             if (last_seen_ms > latest_rx_ms) latest_rx_ms = last_seen_ms;
         }
     }
@@ -147,17 +163,17 @@ extern "C" void small_gauge_update(void)
     // --- Indicator Evaluation ---
 
     // 1. Digital pins check using protocol channel bitmasks (VCAN_BIT macro)
-    s_ind_wif    = (digital_pins & VCAN_BIT(DIG_WATER_FUEL)) != 0;
-    s_ind_washer = (digital_pins & VCAN_BIT(DIG_LOW_WASHER)) != 0;
+    s_ind_wif    = dig_ok && (digital_pins & VCAN_BIT(DIG_WATER_FUEL)) != 0;
+    s_ind_washer = dig_ok && (digital_pins & VCAN_BIT(DIG_LOW_WASHER)) != 0;
 
-    // 2. Analog threshold evaluations (scaled by INT_SCALING = 100)
-    s_ind_low_fuel = (fuel_level < (10 * INT_SCALING));     // Fuel < 10%
-    s_ind_low_batt = (battery_level < (11 * INT_SCALING));  // Battery < 11.0V
-    s_ind_eng_temp = (coolant_temp > (235 * INT_SCALING));  // Over-temp safeguard
+    // 2. Analog threshold evaluations (scaled by INT_SCALING = 100).
+    //    Only evaluated on fresh data: zeroed defaults would read as low fuel / low battery.
+    s_ind_low_fuel = dig_ok     && (fuel_level < (10 * INT_SCALING));      // Fuel < 10%
+    s_ind_low_batt = batt_ok    && (battery_level < (11 * INT_SCALING));   // Battery < 11.0V
+    s_ind_eng_temp = coolant_ok && (coolant_temp > (235 * INT_SCALING));   // Over-temp safeguard
 
     // Throttled logging (once per second)
     static uint32_t last_log_ms = 0;
-    uint32_t now = now_ms();
     if (now - last_log_ms >= 1000) {
         ESP_LOGI(TAG, "UPDATE Flags | WIF:%d Washer:%d LowFuel:%d LowBatt:%d HighTemp:%d",
                  s_ind_wif, s_ind_washer, s_ind_low_fuel, s_ind_low_batt, s_ind_eng_temp);

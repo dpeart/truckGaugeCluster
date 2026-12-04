@@ -44,7 +44,8 @@ esp_err_t Receiver::init() {
     subscriptions_.reserve(16);
     tracked_pgns_.reserve(16);
     last_heartbeat_seq_ = 0xFF;
-    last_heartbeat_ms_ = 0;
+    rx_seen_ = false;
+    last_rx_ms_ = 0;
     initialized_ = true;
 
     ESP_LOGI(TAG, "vcan::Receiver initialized");
@@ -83,13 +84,19 @@ void Receiver::workerTask() {
 void Receiver::updateTracked(uint16_t pgn, const uint8_t *payload, uint8_t len) {
     std::lock_guard<std::mutex> lock(mutex_);
 
+    const uint32_t now = get_now_ms();
+
+    // Any frame that reaches the worker proves the link is alive.
+    last_rx_ms_ = now;
+    rx_seen_ = true;
+
     for (auto &t : tracked_pgns_) {
         if (t.pgn == pgn) {
             t.len = len;
             if (payload && len > 0) {
                 memcpy(t.data.data(), payload, len);
             }
-            t.last_seen_ms = get_now_ms();
+            t.last_seen_ms = now;
             return;
         }
     }
@@ -100,7 +107,7 @@ void Receiver::updateTracked(uint16_t pgn, const uint8_t *payload, uint8_t len) 
     if (payload && len > 0) {
         memcpy(new_entry.data.data(), payload, len);
     }
-    new_entry.last_seen_ms = get_now_ms();
+    new_entry.last_seen_ms = now;
     tracked_pgns_.push_back(new_entry);
 }
 
@@ -155,8 +162,9 @@ esp_err_t Receiver::getLastPayload(uint16_t pgn, uint8_t *out_buf, uint8_t *out_
 
 bool Receiver::isStale(uint32_t timeout_ms) const {
     std::lock_guard<std::mutex> lock(mutex_);
-    if (last_heartbeat_ms_ == 0) return true;
-    return (get_now_ms() - last_heartbeat_ms_) > timeout_ms;
+    if (!rx_seen_) return true;
+    // Unsigned subtraction stays correct across the 32-bit ms wrap (~49 days).
+    return (get_now_ms() - last_rx_ms_) > timeout_ms;
 }
 
 void Receiver::reset() {
@@ -164,7 +172,8 @@ void Receiver::reset() {
     subscriptions_.clear();
     tracked_pgns_.clear();
     last_heartbeat_seq_ = 0xFF;
-    last_heartbeat_ms_ = 0;
+    rx_seen_ = false;
+    last_rx_ms_ = 0;
 }
 
 } // namespace vcan

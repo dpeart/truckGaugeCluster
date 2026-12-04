@@ -1,5 +1,6 @@
 #include "updateUI.h"
 #include "small_gauge.h" // per-gauge module(s)
+#include "common_ui.h"
 #include <math.h>
 #include <stdlib.h>
 #include "lvgl.h" // ensure LVGL types are available for update helpers
@@ -53,7 +54,7 @@ void update_battery_arc(int32_t new_val)
 // Single entry point called by gauge_task
 void gauge_ui_update(bool is_stale)
 {
-    (void)is_stale; // keep parameter for global stale handling if desired
+    ui_set_stale(is_stale);
 
     // Call per-gauge draw functions while LVGL is locked by the caller.
     // Each gauge module performs its own smoothing and calls the update_* helpers above.

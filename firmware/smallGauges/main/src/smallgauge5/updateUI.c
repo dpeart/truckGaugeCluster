@@ -1,6 +1,7 @@
 // updateUI.c
 #include "updateUI.h"
 #include "small_gauge.h"
+#include "common_ui.h"
 #include "esp_log.h"
 #include "esp_timer.h"
 #include <string.h>
@@ -125,6 +126,6 @@ void update_indicators_display(bool wif, bool washer, bool low_fuel, bool low_ba
 
 void gauge_ui_update(bool is_stale)
 {
-    (void)is_stale;
+    ui_set_stale(is_stale);
     small_gauge_draw();
 }

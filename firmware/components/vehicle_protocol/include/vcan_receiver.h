@@ -67,7 +67,11 @@ private:
     std::vector<TrackedPgn> tracked_pgns_;
 
     uint8_t last_heartbeat_seq_ = 0xFF;
-    uint32_t last_heartbeat_ms_ = 0;
+
+    // Link liveness: updated on every frame the worker processes.
+    // isStale() reports true until the first frame arrives.
+    bool rx_seen_ = false;
+    uint32_t last_rx_ms_ = 0;
 };
 
 } // namespace vcan

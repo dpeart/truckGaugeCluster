@@ -1,5 +1,6 @@
 #include "updateUI.h"
 #include "small_gauge.h"
+#include "common_ui.h"
 #include "lvgl.h"
 #include "ui.h"
 #include <math.h>
@@ -49,6 +50,6 @@ void update_fuel_arc(int32_t new_val)
 
 void gauge_ui_update(bool is_stale)
 {
-    (void)is_stale;
+    ui_set_stale(is_stale);
     small_gauge_draw();
 }
