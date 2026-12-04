@@ -3,7 +3,7 @@
 
 #include "lvgl.h"
 #include "screens.h"
-#include "small_Gauge.h"
+#include "small_gauge.h"
 
 #define UPDATE_THRESHOLD 1
 

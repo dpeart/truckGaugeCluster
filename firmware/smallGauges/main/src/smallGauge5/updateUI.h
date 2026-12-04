@@ -13,8 +13,6 @@ extern "C"
 
     #define INT_SCALING 100 // Scale down from backend resolution
 
-    extern volatile bool ui_ready;
-    extern volatile bool lvgl_started;
 
     void text_update_cb(lv_obj_t *label, const char *str);
 

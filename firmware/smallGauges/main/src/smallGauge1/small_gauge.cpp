@@ -2,7 +2,6 @@
 #include "vcan_protocol.h"
 #include "vcan_receiver.h"
 #include "updateUI.h"
-#include "common_ui.h"
 
 #include "esp_log.h"
 #include <cstddef>

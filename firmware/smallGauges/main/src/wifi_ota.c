@@ -17,12 +17,28 @@
 #include <stdatomic.h>
 
 #include "ota_handler.h"
+#include "gauge_select.h"
+#include <string.h>
 
 static const char *TAG = "WIFI_OTA";
 
 #define PROV_POP "abcd1234"
-#define PROV_SSID APP_PROJECT_NAME
-#define HOSTNAME APP_PROJECT_NAME
+
+// Provisioning SSID and mDNS / DHCP hostname; set from the chosen gauge variant.
+static char s_name[32] = "smallGauge";
+#define PROV_SSID s_name
+#define HOSTNAME s_name
+
+void wifi_ota_set_name(const char *name)
+{
+    if (name && name[0])
+        strlcpy(s_name, name, sizeof(s_name));
+}
+
+typedef struct {
+    wifi_cmd_t cmd;
+    int arg;
+} wifi_msg_t;
 
 static httpd_handle_t server = NULL;
 static esp_netif_t *sta_netif = NULL;
@@ -226,7 +242,7 @@ void network_setup(void)
     }
 
     if (s_cmd_queue == NULL) {
-        s_cmd_queue = xQueueCreate(4, sizeof(wifi_cmd_t));
+        s_cmd_queue = xQueueCreate(4, sizeof(wifi_msg_t));
         configASSERT(s_cmd_queue);
         BaseType_t ok = xTaskCreate(wifi_control_task, "wifi_ctrl", 4096, NULL, 4, NULL);
         configASSERT(ok == pdPASS);
@@ -340,13 +356,13 @@ static void reset_provisioning_and_reboot(void)
 
 static void wifi_control_task(void *arg)
 {
-    wifi_cmd_t cmd;
+    wifi_msg_t msg;
     while (true)
     {
-        if (xQueueReceive(s_cmd_queue, &cmd, portMAX_DELAY) != pdTRUE)
+        if (xQueueReceive(s_cmd_queue, &msg, portMAX_DELAY) != pdTRUE)
             continue;
 
-        switch (cmd)
+        switch (msg.cmd)
         {
         case WIFI_CMD_OTA_TOGGLE:
             if (g_ota_mode_enabled)
@@ -371,8 +387,25 @@ static void wifi_control_task(void *arg)
             set_wifi_mode(APP_WIFI_STATE_ESP_NOW_ONLY);
             break;
 
+        case WIFI_CMD_SET_GAUGE:
+            if (gauge_select_save((uint8_t)msg.arg) == ESP_OK)
+            {
+                ESP_LOGI(TAG, "Gauge %d selected, rebooting", msg.arg);
+                vTaskDelay(pdMS_TO_TICKS(200));
+                esp_restart();
+            }
+            break;
+
+        case WIFI_CMD_CHANGE_GAUGE:
+            // Wi-Fi credentials stay; only the variant is forgotten.
+            gauge_select_clear();
+            ESP_LOGI(TAG, "Gauge selection cleared, rebooting to the picker");
+            vTaskDelay(pdMS_TO_TICKS(200));
+            esp_restart();
+            break;
+
         default:
-            ESP_LOGW(TAG, "Unknown Wi-Fi command %d", (int)cmd);
+            ESP_LOGW(TAG, "Unknown Wi-Fi command %d", (int)msg.cmd);
             break;
         }
     }
@@ -380,9 +413,15 @@ static void wifi_control_task(void *arg)
 
 esp_err_t wifi_ota_post(wifi_cmd_t cmd)
 {
+    return wifi_ota_post_arg(cmd, 0);
+}
+
+esp_err_t wifi_ota_post_arg(wifi_cmd_t cmd, int arg)
+{
     if (s_cmd_queue == NULL)
         return ESP_ERR_INVALID_STATE;
-    if (xQueueSend(s_cmd_queue, &cmd, 0) != pdTRUE)
+    wifi_msg_t msg = {.cmd = cmd, .arg = arg};
+    if (xQueueSend(s_cmd_queue, &msg, 0) != pdTRUE)
     {
         ESP_LOGW(TAG, "Wi-Fi command %d dropped: queue full", (int)cmd);
         return ESP_ERR_NO_MEM;

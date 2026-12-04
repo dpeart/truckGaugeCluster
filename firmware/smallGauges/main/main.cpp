@@ -22,8 +22,8 @@
 #include "LVGL_Driver.h"
 
 #include "sdkconfig.h"
-#include "ui.h"
-#include "updateUI.h"
+#include "gauge_variant.h"
+#include "gauge_select.h"
 #include "common_ui.h"
 #include "espnow_receiver.h"
 #include "lvgl_lock.h"
@@ -32,7 +32,6 @@
 // C++ VCAN Receiver Header
 #include "vcan_protocol.h"
 #include "vcan_receiver.h"
-#include "small_gauge.h"
 
 #define CONFIG_ESPNOW_CHANNEL 1
 #define LVGL_BUF_LEN (EXAMPLE_LCD_WIDTH * EXAMPLE_LCD_HEIGHT)
@@ -44,8 +43,8 @@ static EventGroupHandle_t s_app_event_group = NULL;
 static const char *TAG = "MAIN";
 #define ONBOARD_LED_GPIO 2
 
-#define STRINGIFY(x) #x
-#define TOSTRING(x) STRINGIFY(x)
+// Chosen at boot from NVS; NULL means no gauge is chosen yet and the picker shows.
+static const gauge_variant_t *s_variant = nullptr;
 
 // -----------------------------------------------------------------------------
 // OTA rollback: confirm a new image once the display is proven to work.
@@ -93,8 +92,16 @@ static void lvgl_task(void *arg)
 
         if (first)
         {
-            ESP_LOGI("LVGL", "Starting UI initialization...");
-            ui_init();
+            if (s_variant)
+            {
+                ESP_LOGI("LVGL", "Starting UI initialization (%s)...", s_variant->name);
+                s_variant->ui_init();
+            }
+            else
+            {
+                ESP_LOGI("LVGL", "No gauge chosen: showing the picker");
+                gauge_picker_show();
+            }
 
             // Signal that UI initialization is complete
             if (s_app_event_group)
@@ -167,11 +174,12 @@ void gauge_task(void *arg)
         process_indicators(s_digital_pins);
 
         // 1. Fetch payloads and compute smooth state outside the mutex lock
-        small_gauge_update();
+        s_variant->update();
 
         // 2. Lock LVGL strictly for quick UI updates
         lvgl_lock();
-        gauge_ui_update(is_stale); // calls small_gauge_draw()
+        gauge_ui_set_stale(is_stale);
+        s_variant->ui_update(is_stale);
         lvgl_unlock();
 
         vTaskDelay(pdMS_TO_TICKS(16));
@@ -191,6 +199,31 @@ void monitor_task(void *arg)
                  wifi_state_to_str(get_wifi_state()), ip_addr_str, running->label);
 
         vTaskDelay(pdMS_TO_TICKS(5000));
+    }
+}
+
+// Settings-screen buttons (EEZ action button_pressed). Runs on the LVGL task
+// with the lock held, so each one only queues work for the Wi-Fi control task.
+static void settings_button_pressed(int id)
+{
+    switch (id)
+    {
+    case 0:
+        ESP_LOGI(TAG, "OTA button: %s OTA mode", g_ota_mode_enabled ? "leaving" : "entering");
+        wifi_ota_post(WIFI_CMD_OTA_TOGGLE);
+        break;
+    case 1:
+        wifi_ota_post(WIFI_CMD_REBOOT);
+        break;
+    case 2: // Factory reset: Wi-Fi credentials only
+        wifi_ota_post(WIFI_CMD_RESET_PROVISIONING);
+        break;
+    case 3: // Change gauge: back to the picker, Wi-Fi kept
+        wifi_ota_post(WIFI_CMD_CHANGE_GAUGE);
+        break;
+    default:
+        ESP_LOGW(TAG, "Unknown settings button %d", id);
+        break;
     }
 }
 
@@ -231,11 +264,22 @@ extern "C" void app_main(void)
                      running->label, (unsigned long)OTA_CONFIRM_AFTER_MS);
     }
 
+    s_variant = gauge_select_load();
+    gauge_set_active_variant(s_variant);
+    gauge_set_button_handler(settings_button_pressed);
+    if (s_variant)
+    {
+        ESP_LOGI(TAG, "Gauge %u: %s (%s)", s_variant->id, s_variant->name, s_variant->description);
+        wifi_ota_set_name(s_variant->name);
+    }
+    else
+    {
+        ESP_LOGW(TAG, "No gauge chosen yet");
+    }
+
     network_setup();
     init_wifi_state_machine();
     Driver_Init();
-
-    ESP_LOGI(TAG, "Provisioning SSID: %s | Hostname: %s", TOSTRING(APP_PROJECT_NAME), TOSTRING(APP_PROJECT_NAME));
 
     LCD_Init();
     Set_Backlight(100);
@@ -260,16 +304,19 @@ extern "C" void app_main(void)
     // Direct C++ Singleton Initialization
     vcan::Receiver::instance().init();
 
-    small_gauge_init();
+    if (s_variant)
+    {
+        s_variant->init();
 
-    xTaskCreatePinnedToCore(
-        gauge_task,
-        "gauge_task",
-        12288,
-        NULL,
-        5,
-        NULL,
-        0);
+        xTaskCreatePinnedToCore(
+            gauge_task,
+            "gauge_task",
+            12288,
+            NULL,
+            5,
+            NULL,
+            0);
+    }
 
     xTaskCreatePinnedToCore(
         monitor_task,
