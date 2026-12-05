@@ -64,7 +64,7 @@ All devices must be updated together. Old and new firmware can't talk: an old ga
 - The P4 currently runs the **release** build (`build_release`, `sdkconfig.release`, both untracked). The user hasn't decided whether to keep it.
 - 9 px needles committed (5ab3508). Tear avoidance tried and backed out (06be9ff). Neither is pushed.
 
-## Follow-ups (2026-12-05, uncommitted)
+## Follow-ups (2026-12-05, committed as b2f51e5)
 
 - Channel 8 is the **running lights** (`DIG_RUNNING_LIGHTS` / `VCAN_SIG_RUNNING_LIGHTS`, lamp byte 1). The unused "engine running" signal was removed.
 - **P4 headlamp spot:** shows the brightest lamp that's on (high over low over running), and a faint high beam when all are off. The icons are `eez-projects/mainGauge/lamp_*.png`, built from the RealDash originals, aligned on the lamp body, with the dark edge removed.
