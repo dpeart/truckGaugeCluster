@@ -377,8 +377,10 @@ static void inject_debug_simulation(daq_cache_t *cache)
     cache->egt_f = sine_sweep(rad_main, 200.0f, 1400.0f);
 
     cache->fuel_pct = sine_sweep(rad_off2, 0.0f, 100.0f);
-    // One input channel at a time, so every lamp/warning lights in turn.
-    uint8_t active_pin = (step / 8) % 15;
+    // One input channel at a time, so every lamp/warning lights in turn. 4 s
+    // each, longer than the info gauge's 2 s warning delay, so the switch
+    // warnings still get shown.
+    uint8_t active_pin = (get_now_ms() / 4000) % 15;
     uint16_t pins = (1U << active_pin);
 
     // Cruise is worked through its switches, as a driver would, so update_cruise()
