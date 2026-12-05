@@ -28,6 +28,8 @@ static bool s_ind_washer   = false;
 static bool s_ind_low_fuel = false;
 static bool s_ind_low_batt = false;
 static bool s_ind_eng_temp = false;
+static bool s_ind_low_oil  = false;
+static bool s_ind_trans_hot = false;
 
 static inline uint32_t now_ms(void) {
     return static_cast<uint32_t>(esp_timer_get_time() / 1000ULL);
@@ -67,6 +69,8 @@ extern "C" void small_gauge_init(void)
     s_ind_low_fuel = false;
     s_ind_low_batt = false;
     s_ind_eng_temp = false;
+    s_ind_low_oil  = false;
+    s_ind_trans_hot = false;
 
     ESP_LOGI(TAG, "small gauge info screen initialized");
 }
@@ -91,18 +95,39 @@ extern "C" void small_gauge_update(void)
     // present, fresh and the value is available, so missing data never trips
     // a warning.
     float coolant_f = NAN;
+    float trans_f   = NAN;
+    float oil_psi   = NAN;
+    float rpm       = NAN;
     float fuel_pct  = NAN;
     float battery_v = NAN;
     bool  wif = false, washer = false;
 
     auto note_rx = [&](uint32_t seen) { if (seen > latest_rx_ms) latest_rx_ms = seen; };
 
-    // 1. Coolant temperature (over-temp warning)
+    // 1. Coolant and transmission temperatures (over-temp warnings)
     vcan_pt_temps_t temps;
     if (receiver.read(PGN_PT_TEMPS, temps, &last_seen_ms))
     {
         note_rx(last_seen_ms);
-        if (is_fresh(last_seen_ms, now)) coolant_f = vcan_dec_temp_f(temps.coolant);
+        if (is_fresh(last_seen_ms, now))
+        {
+            coolant_f = vcan_dec_temp_f(temps.coolant);
+            trans_f   = vcan_dec_temp_f(temps.trans);
+        }
+    }
+
+    // Oil pressure, and engine speed to tell "engine stopped" from "low oil"
+    vcan_pt_pressures_t press;
+    if (receiver.read(PGN_PT_PRESSURES, press, &last_seen_ms))
+    {
+        note_rx(last_seen_ms);
+        if (is_fresh(last_seen_ms, now)) oil_psi = vcan_dec_psi(press.oil);
+    }
+    vcan_pt_drive_t drive;
+    if (receiver.read(PGN_PT_DRIVE, drive, &last_seen_ms))
+    {
+        note_rx(last_seen_ms);
+        if (is_fresh(last_seen_ms, now)) rpm = vcan_dec_rpm(drive.engine_rpm);
     }
 
     // 2. Fuel level and battery (low warnings)
@@ -164,12 +189,19 @@ extern "C" void small_gauge_update(void)
     s_ind_low_fuel = fuel_pct < 10.0f;      // below 10 %
     s_ind_low_batt = battery_v < 11.0f;     // below 11.0 V
     s_ind_eng_temp = coolant_f > 235.0f;    // engine over-temperature
+    s_ind_trans_hot = trans_f > 240.0f;     // fluid starts to break down past here
+    // Low oil only counts with the engine running, so a stopped engine doesn't
+    // warn. With no engine speed available (no tach source yet) it warns on
+    // pressure alone, like a factory oil light at key-on.
+    const bool engine_stopped = rpm < 400.0f;
+    s_ind_low_oil  = oil_psi < 7.0f && !engine_stopped;
 
     // Throttled logging (once per second)
     static uint32_t last_log_ms = 0;
     if (now - last_log_ms >= 1000) {
-        ESP_LOGI(TAG, "UPDATE Flags | WIF:%d Washer:%d LowFuel:%d LowBatt:%d HighTemp:%d",
-                 s_ind_wif, s_ind_washer, s_ind_low_fuel, s_ind_low_batt, s_ind_eng_temp);
+        ESP_LOGI(TAG, "UPDATE Flags | WIF:%d Washer:%d LowFuel:%d LowBatt:%d HighTemp:%d LowOil:%d TransHot:%d",
+                 s_ind_wif, s_ind_washer, s_ind_low_fuel, s_ind_low_batt, s_ind_eng_temp,
+                 s_ind_low_oil, s_ind_trans_hot);
         last_log_ms = now;
     }
 
@@ -187,5 +219,6 @@ extern "C" void small_gauge_draw(void)
     update_ambient_temp_display(s_ambient_f);
     update_heading_display(s_compass_str);
     if (s_time_valid) update_time_display(s_hour, s_minute);
-    update_indicators_display(s_ind_wif, s_ind_washer, s_ind_low_fuel, s_ind_low_batt, s_ind_eng_temp);
+    update_indicators_display(s_ind_wif, s_ind_washer, s_ind_low_fuel, s_ind_low_batt, s_ind_eng_temp,
+                              s_ind_low_oil, s_ind_trans_hot);
 }

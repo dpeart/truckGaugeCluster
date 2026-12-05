@@ -39,16 +39,22 @@ typedef struct _objects_t {
     lv_obj_t *low_battery;
     lv_obj_t *obj8;
     lv_obj_t *obj9;
+    lv_obj_t *low_oil_pressure;
+    lv_obj_t *obj10;
+    lv_obj_t *obj11;
+    lv_obj_t *trans_temp;
+    lv_obj_t *obj12;
+    lv_obj_t *obj13;
     lv_obj_t *config;
     lv_obj_t *config_button;
     lv_obj_t *main_button;
-    lv_obj_t *obj10;
+    lv_obj_t *obj14;
     lv_obj_t *ota;
-    lv_obj_t *obj11;
+    lv_obj_t *obj15;
     lv_obj_t *reboot;
-    lv_obj_t *obj12;
+    lv_obj_t *obj16;
     lv_obj_t *reset;
-    lv_obj_t *obj13;
+    lv_obj_t *obj17;
     lv_obj_t *change_gauge;
 } objects_t;
 

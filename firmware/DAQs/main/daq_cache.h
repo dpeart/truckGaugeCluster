@@ -67,8 +67,12 @@ typedef struct {
     uint16_t digital_pins;
     bool     digital_valid;
 
-    // Cruise
-    float cruise_set_mph;
+    // Cruise, as 2-bit states (VCAN_STATE_*). Tracked from the switches by
+    // the DAQ, because Set and Resume are momentary buttons and the gauges
+    // need to know whether cruise is holding speed.
+    uint8_t cruise_enabled;   // master switch on
+    uint8_t cruise_active;    // set and holding speed
+    float   cruise_set_mph;   // speed when Set was pressed; NAN if unknown
 
     // Distance
     double odometer_mi;

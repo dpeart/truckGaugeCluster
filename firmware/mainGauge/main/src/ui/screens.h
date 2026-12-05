@@ -29,6 +29,11 @@ typedef struct _objects_t {
     lv_obj_t *high_beam;
     lv_obj_t *odometer;
     lv_obj_t *digital_speed;
+    lv_obj_t *cruise;
+    lv_obj_t *park_brake;
+    lv_obj_t *gear;
+    lv_obj_t *od_off;
+    lv_obj_t *cruise_speed;
     lv_obj_t *obj1;
     lv_obj_t *p4_ota;
     lv_obj_t *obj2;

@@ -26,6 +26,11 @@ idf_component_register(
         "./src/ui/ui_image_left.c"
         "./src/ui/ui_image_right.c"
         "./src/ui/ui_image_high_beam.c"
+        "./src/ui/ui_image_low_beam.c"
+        "./src/ui/ui_image_running_lights.c"
+        "./src/ui/ui_image_cruise_on.c"
+        "./src/ui/ui_image_cruise_set.c"
+        "./src/ui/ui_image_park_brake.c"
         "./src/ui/ui_image_main_gauge_bg.c"
 
     INCLUDE_DIRS

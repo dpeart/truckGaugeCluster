@@ -277,18 +277,23 @@ static inline float sine_sweep(float rad, float min_val, float max_val)
 //   0.0 - 0.7 s   rev blip in neutral: 700 (idle) -> 5000 rpm (tach fast-rise test)
 //   0.7 - 1.7 s   blip falls back to idle
 //   1.7 - 3.2 s   idle
-//   3.2 - 23.7 s  launch + upshifts 1..5: rpm 1200 -> 4800 per gear, drops to
-//                 ~3360 on each shift (tach fast-drop test); speed follows rpm
-//                 through the gear ratios, ~110 mph in 5th, 0-60 in ~10 s
-//   23.7 - 35.7 s coast down in 5th to a stop; rpm follows speed to idle
+//   3.2 - 23.7 s  launch + upshifts 1..4 (47RE: 3 gears + overdrive): rpm
+//                 1000 -> 2600 per gear, dropping on each shift (tach fast-drop
+//                 test); speed follows rpm through the truck's real gearing
+//                 (70 mph at 1500 rpm in 4th), ~120 mph at the end of 4th
+//   23.7 - 35.7 s coast down in 4th to a stop; rpm follows speed to idle
 //   35.7 - 37.0 s idle
 // ---------------------------------------------------------------------------
 static void sim_drive_cycle(float t, float *rpm, float *mph, int *gear)
 {
-    static const float RATIO[5]    = {1.0f, 0.7f, 0.49f, 0.343f, 0.2401f}; // relative gear ratios
-    static const float GEAR_DUR[5] = {2.5f, 3.0f, 4.0f, 5.0f, 6.0f};      // s per gear
-    const float K = 0.0055f;   // mph per (rpm / ratio): 4800 rpm in 5th ~= 110 mph
-    const float IDLE = 700.0f, SHIFT_RPM = 4800.0f, LAUNCH_RPM = 1200.0f; // engine always running: tach never below idle
+    // 47RE ratios 2.45 / 1.45 / 1.00 / 0.69, relative to first gear.
+    constexpr int GEARS = 4;
+    static const float RATIO[GEARS]    = {1.0f, 1.45f / 2.45f, 1.00f / 2.45f, 0.69f / 2.45f};
+    static const float GEAR_DUR[GEARS] = {3.5f, 4.5f, 5.5f, 7.0f};        // s per gear
+    // mph per (rpm / ratio), from the truck: 70 mph at 1500 rpm in 4th.
+    const float K = 70.0f / 1500.0f * RATIO[GEARS - 1];
+    // Diesel shift point; engine always running, so the tach never drops below idle.
+    const float IDLE = 700.0f, SHIFT_RPM = 2600.0f, LAUNCH_RPM = 1000.0f;
 
     *gear = 0;
     *mph = 0.0f;
@@ -298,7 +303,7 @@ static void sim_drive_cycle(float t, float *rpm, float *mph, int *gear)
     if (t < 3.2f) { *rpm = IDLE; return; }
 
     float tg = t - 3.2f;
-    for (int g = 0; g < 5; ++g)
+    for (int g = 0; g < GEARS; ++g)
     {
         if (tg < GEAR_DUR[g])
         {
@@ -314,11 +319,11 @@ static void sim_drive_cycle(float t, float *rpm, float *mph, int *gear)
     const float COAST_DUR = 12.0f;
     if (tg < COAST_DUR)
     {
-        float top = SHIFT_RPM * K / RATIO[4];
+        float top = SHIFT_RPM * K / RATIO[GEARS - 1];
         *mph = top * (1.0f - tg / COAST_DUR);
-        float r = *mph / K * RATIO[4];
-        *rpm = (r > IDLE) ? r : IDLE;   // clutch in below idle speed
-        *gear = (r > IDLE) ? 5 : 0;
+        float r = *mph / K * RATIO[GEARS - 1];
+        *rpm = (r > IDLE) ? r : IDLE;   // converter slips below idle speed
+        *gear = (r > IDLE) ? GEARS : 0;
         return;
     }
     *rpm = IDLE;
@@ -358,7 +363,7 @@ static void inject_debug_simulation(daq_cache_t *cache)
     if (last_us != 0) cache->odometer_mi += cache->speed_mph * ((now_us - last_us) / 3.6e9);
     last_us = now_us;
 
-    cache->oil_psi = sine_sweep(rad_main, 10.0f, 90.0f);
+    cache->oil_psi = sine_sweep(rad_main, 3.0f, 90.0f);    // dips under 7 psi so the low-oil warning shows
     cache->fuel_psi = sine_sweep(rad_off1, 20.0f, 70.0f);
     cache->boost_psi = sine_sweep(rad_main, 0.0f, 60.0f);
     cache->battery_v = sine_sweep(rad_main, 10.0f, 14.7f);
@@ -372,11 +377,24 @@ static void inject_debug_simulation(daq_cache_t *cache)
     cache->egt_f = sine_sweep(rad_main, 200.0f, 1400.0f);
 
     cache->fuel_pct = sine_sweep(rad_off2, 0.0f, 100.0f);
-    cache->cruise_set_mph = NAN;
-
     // One input channel at a time, so every lamp/warning lights in turn.
     uint8_t active_pin = (step / 8) % 15;
-    cache->digital_pins = (1U << active_pin);
+    uint16_t pins = (1U << active_pin);
+
+    // Cruise is worked through its switches, as a driver would, so update_cruise()
+    // latches the set speed exactly as it does on the truck. 12 s cycle: 4 s off,
+    // then the master switch on, and 4 s later Set is pressed once at the
+    // current speed (waiting until above 40 mph, as nobody sets cruise at idle).
+    const uint32_t cruise_phase = (get_now_ms() / 4000) % 3;
+    static bool set_pressed = false;
+    if (cruise_phase >= 1) pins |= 1U << (DIG_CRUISE_ON - 1);
+    if (cruise_phase != 2) set_pressed = false;
+    else if (!set_pressed && cache->speed_mph > 40.0f)
+    {
+        pins |= 1U << (DIG_CRUISE_SET - 1);   // held for one pass: a single press
+        set_pressed = true;
+    }
+    cache->digital_pins = pins;
     cache->digital_valid = true;
 
     cache->lat_deg = 37.774929 + sine_sweep(rad_main, 0.0f, 0.0005f);
@@ -400,6 +418,55 @@ static void inject_debug_simulation(daq_cache_t *cache)
     {
         if (i != VCAN_HEALTH_IMU && i != VCAN_HEALTH_TCM) cache->health[i] = VCAN_STATE_ON;
     }
+}
+
+// Cruise indicator state. Follows the usual cruise behaviour: Set engages at
+// the current speed, Resume re-engages once a speed has been set, the brake
+// lights disengage, and turning the master switch off forgets the set speed.
+// Only button presses count (not holding them), so Set held through a brake
+// application doesn't re-engage.
+static void update_cruise(daq_cache_t *c)
+{
+    static bool engaged = false;
+    static bool has_set = false;
+    static float set_mph = NAN;
+    static uint16_t prev_pins = 0;
+
+    if (!c->digital_valid)
+    {
+        c->cruise_enabled = c->cruise_active = VCAN_STATE_NA;
+        c->cruise_set_mph = NAN;
+        return;
+    }
+
+    const uint16_t pins = c->digital_pins;
+    const uint16_t pressed = pins & ~prev_pins;
+    prev_pins = pins;
+    auto bit = [](uint16_t v, int ch) { return ((v >> (ch - 1)) & 1U) != 0; };
+
+    const bool on = bit(pins, DIG_CRUISE_ON);
+    if (!on)
+    {
+        engaged = has_set = false;
+        set_mph = NAN;
+    }
+    else if (bit(pins, DIG_BRAKE_LIGHT))
+    {
+        engaged = false;
+    }
+    else if (bit(pressed, DIG_CRUISE_SET))
+    {
+        engaged = has_set = true;
+        set_mph = c->speed_mph;
+    }
+    else if (bit(pressed, DIG_CRUISE_RESUME) && has_set)
+    {
+        engaged = true;
+    }
+
+    c->cruise_enabled = vcan_state_from_bool(on);
+    c->cruise_active = vcan_state_from_bool(engaged);
+    c->cruise_set_mph = engaged ? set_mph : NAN;
 }
 
 // -----------------------------------------------------------------------------
@@ -446,6 +513,7 @@ static void cache_set_unknown(daq_cache_t *c)
     c->gear_valid = false;
     c->fuel_pct = NAN;
     c->baro_psia = NAN;
+    c->cruise_enabled = c->cruise_active = VCAN_STATE_NA;
     c->cruise_set_mph = NAN;
     c->odometer_mi = NAN;
     memset(c->health, VCAN_STATE_NA, sizeof(c->health));
@@ -601,6 +669,8 @@ esp_err_t daq_cache_update(void)
     {
         inject_debug_simulation(&working_cache);
     }
+    // After the simulation, so simulated switches go through the same logic.
+    update_cruise(&working_cache);
 
     static uint32_t last_log_ms = 0;
     uint32_t now = get_now_ms();

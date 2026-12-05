@@ -1,7 +1,7 @@
 # vCAN PGN refactor — working status
 
 Design: `firmware/VCAN_PGN_PROPOSAL.md` (agreed 2026-12-04).
-Branch: `version2.0`. **Code complete. DAQ and P4 (release) flashed 2026-12-05, and all 5 small gauges by USB; the main gauge is confirmed working, small gauges confirmed working, and "NO DATA" shows when the DAQ is off. Nothing committed.**
+Branch: `version3.0`. **Code complete. DAQ and P4 (release) flashed 2026-12-05, and all 5 small gauges by USB; the main gauge is confirmed working, small gauges confirmed working, and "NO DATA" shows when the DAQ is off. Committed and pushed as 81c312a on branch `version3.0` (version2.0 keeps the old protocol).**
 
 ## Decisions made
 
@@ -63,3 +63,25 @@ All devices must be updated together. Old and new firmware can't talk: an old ga
 
 - The P4 currently runs the **release** build (`build_release`, `sdkconfig.release`, both untracked). The user hasn't decided whether to keep it.
 - 9 px needles committed (5ab3508). Tear avoidance tried and backed out (06be9ff). Neither is pushed.
+
+## Follow-ups (2026-12-05, uncommitted)
+
+- Channel 8 is the **running lights** (`DIG_RUNNING_LIGHTS` / `VCAN_SIG_RUNNING_LIGHTS`, lamp byte 1). The unused "engine running" signal was removed.
+- **P4 headlamp spot:** shows the brightest lamp that's on (high over low over running), and a faint high beam when all are off. The icons are `eez-projects/mainGauge/lamp_*.png`, built from the RealDash originals, aligned on the lamp body, with the dark edge removed.
+- **Cruise:**
+  - The DAQ tracks the cruise state (`update_cruise` in `daq_cache.cpp`):
+    - Set engages at the current speed.
+    - Resume re-engages once a speed has been set.
+    - The brake lights (channel 14) disengage.
+    - Master switch off clears everything.
+  - PT_CRUISE now carries ENABLED/ACTIVE from that state, and runs at 5 Hz. The protocol layout is unchanged.
+  - The sim works the switches instead of writing the state: master on for 8 s of every 12, then one Set press above 40 mph, so the set speed is latched by the same code as on the truck.
+  - The old `cruise()` in `CruiseControl.cpp` is still unused.
+- **P4 bottom row:** ◄ headlamp cruise ►.
+  - Cruise is amber when on and green when set (`cruise_on.png` / `cruise_set.png`, from `Cruise.png`).
+  - The turn arrows went from zoom 364 to 512.
+- **P4 parking brake:** red Ⓟ (`park_brake.png`, from `ParkingBrake.png`) in the centre hub under the digital speed. Hidden when off, steady when on, and flashing at 2 Hz above 3 mph with the brake set.
+- **P4 FPS/CPU overlay off** (`CONFIG_LV_USE_PERF_MONITOR` removed from `sdkconfig.defaults`, off in `sdkconfig` and `sdkconfig.release`). Built, not flashed.
+- **Gauge 5 warnings:** added Low Oil Pressure (under 7 psi with the engine running, or pressure alone while engine speed is unknown) and Trans Temp (over 240 °F). Warnings are now ordered most serious first: oil, engine temp, trans temp, then the rest. The sim oil pressure now dips to 3 psi so the warning shows. Built; needs OTA.
+- **P4 readouts:** gear in the hub above the speed (R/N/1..; hidden when unknown), amber O/D OFF below the hub (assumes channel 1 is the O/D OFF lamp feed), and the cruise set speed in green beside the cruise icon (only while set). DAQ and P4 flashed.
+- Open: should the small gauges also dim on the running lights?

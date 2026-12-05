@@ -112,10 +112,10 @@ enum {
     VCAN_SIG_LOW_BEAM,
     VCAN_SIG_PARKING_BRAKE,    // byte 1
     VCAN_SIG_BRAKE_LIGHT,
+    VCAN_SIG_RUNNING_LIGHTS,
     VCAN_SIG_WATER_IN_FUEL = 8, // byte 2
     VCAN_SIG_LOW_WASHER,
     VCAN_SIG_IGNITION = 12,    // byte 3
-    VCAN_SIG_ENGINE_RUNNING,
 };
 
 // ---------------------------------------------------------------------------

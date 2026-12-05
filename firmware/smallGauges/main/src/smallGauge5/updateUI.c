@@ -62,7 +62,8 @@ void update_time_display(uint8_t hour, uint8_t minute)
     }
 }
 
-void update_indicators_display(bool wif, bool washer, bool low_fuel, bool low_batt, bool eng_temp)
+void update_indicators_display(bool wif, bool washer, bool low_fuel, bool low_batt, bool eng_temp,
+                               bool low_oil, bool trans_hot)
 {
     typedef struct {
         lv_obj_t **obj;
@@ -70,16 +71,19 @@ void update_indicators_display(bool wif, bool washer, bool low_fuel, bool low_ba
         const char *name;
     } indicator_map_t;
 
+    // Most serious first, so it is the one shown when the set of warnings changes.
     indicator_map_t map[] = {
+        {&objects.low_oil_pressure, low_oil,  "Low-Oil-Pressure"},
+        {&objects.engine_temp,      eng_temp, "Engine-Temp"},
+        {&objects.trans_temp,       trans_hot,"Trans-Temp"},
         {&objects.water_in_fuel,    wif,      "Water-In-Fuel"},
         {&objects.low_washer_fluid, washer,   "Low-Washer"},
         {&objects.low_fuel,         low_fuel, "Low-Fuel"},
-        {&objects.low_battery,      low_batt, "Low-Battery"},
-        {&objects.engine_temp,      eng_temp, "Engine-Temp"}
+        {&objects.low_battery,      low_batt, "Low-Battery"}
     };
 
     const int total = sizeof(map) / sizeof(map[0]);
-    int active_indices[5];
+    int active_indices[sizeof(map) / sizeof(map[0])];
     int active_count = 0;
 
     for (int i = 0; i < total; i++) {

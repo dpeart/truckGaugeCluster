@@ -191,9 +191,9 @@ Receivers compare the protocol version with their own. On a mismatch they show "
 | Bytes | Field | Type |
 |---|---|---|
 | 0 | lamps: left turn, right turn, high beam, low beam | 4 × 2-bit |
-| 1 | parking brake (ch 5), brake light (ch 14, also cruise cancel), —, — | 4 × 2-bit |
+| 1 | parking brake (ch 5), brake light (ch 14, also cruise cancel), running lights (ch 8), — | 4 × 2-bit |
 | 2 | warnings: water in fuel, low washer, —, — | 4 × 2-bit |
-| 3 | switches: ignition, engine running, —, — | 4 × 2-bit |
+| 3 | switches: ignition, —, —, — | 4 × 2-bit |
 | 4–7 | reserved | 0xFF |
 
 The DAQ maps input-card pins to these signals. If the wiring changes, only the DAQ changes.

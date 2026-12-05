@@ -20,7 +20,9 @@ extern "C"
     void update_ambient_temp_display(float ambient_f);
     void update_heading_display(const char *heading_str);
     void update_time_display(uint8_t hour, uint8_t minute);
-    void update_indicators_display(bool wif, bool washer, bool low_fuel, bool low_batt, bool eng_temp);
+    // Shows one active warning at a time, rotating every 5 s; the info panel when none.
+    void update_indicators_display(bool wif, bool washer, bool low_fuel, bool low_batt, bool eng_temp,
+                                   bool low_oil, bool trans_hot);
 
     // High-level entry point for gauge_task
     void gauge_ui_update(bool is_stale);

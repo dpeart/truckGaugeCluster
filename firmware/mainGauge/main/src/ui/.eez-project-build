@@ -20,10 +20,15 @@
     "ui_font_roboto_mono_40.c",
     "ui_image_center.c",
     "ui_image_center_glow_ring.c",
+    "ui_image_cruise_on.c",
+    "ui_image_cruise_set.c",
     "ui_image_high_beam.c",
     "ui_image_left.c",
+    "ui_image_low_beam.c",
     "ui_image_main_gauge_bg.c",
+    "ui_image_park_brake.c",
     "ui_image_right.c",
+    "ui_image_running_lights.c",
     "vars.h"
   ]
 }

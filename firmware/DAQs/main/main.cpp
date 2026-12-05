@@ -152,7 +152,7 @@ extern "C" void app_main(void)
     sender_sched_register(PGN_PT_TEMPS,      VCAN_PRIO_NORMAL, 500);   // 2 Hz
     sender_sched_register(PGN_ELEC_LEVELS,   VCAN_PRIO_NORMAL, 500);   // 2 Hz
     sender_sched_register(PGN_NAV_MOTION,    VCAN_PRIO_NORMAL, 500);   // 2 Hz
-    sender_sched_register(PGN_PT_CRUISE,     VCAN_PRIO_NORMAL, 1000);  // 1 Hz
+    sender_sched_register(PGN_PT_CRUISE,     VCAN_PRIO_NORMAL, 200);   // 5 Hz: indicator follows Set promptly
     sender_sched_register(PGN_BODY_DISTANCE, VCAN_PRIO_NORMAL, 1000);  // 1 Hz
     sender_sched_register(PGN_ENV_AIR,       VCAN_PRIO_NORMAL, 1000);  // 1 Hz
     sender_sched_register(PGN_NAV_POSITION,  VCAN_PRIO_NORMAL, 1000);  // 1 Hz

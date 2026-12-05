@@ -85,7 +85,7 @@ static const DigMap BODY_MAP[] = {
     {DIG_WATER_FUEL, VCAN_SIG_WATER_IN_FUEL},
     {DIG_LOW_WASHER, VCAN_SIG_LOW_WASHER},
     {DIG_IGNITION, VCAN_SIG_IGNITION},
-    {DIG_RUNNING, VCAN_SIG_ENGINE_RUNNING},
+    {DIG_RUNNING_LIGHTS, VCAN_SIG_RUNNING_LIGHTS},
 };
 
 static const DigMap TRANS_MAP[] = {
@@ -93,8 +93,8 @@ static const DigMap TRANS_MAP[] = {
     {DIG_TCC, VCAN_TRANS_TCC_LOCK},
 };
 
+// Raw cruise buttons only; on/engaged come from the DAQ's cruise tracking.
 static const DigMap CRUISE_MAP[] = {
-    {DIG_CRUISE_ON, VCAN_CRUISE_ENABLED},
     {DIG_CRUISE_SET, VCAN_CRUISE_SET_SW},
     {DIG_CRUISE_RESUME, VCAN_CRUISE_RESUME_SW},
 };
@@ -173,11 +173,11 @@ void send_pgn_now(uint32_t pgn)
     }
     case PGN_PT_CRUISE:
     {
-        // Cruise logic isn't wired to the cache yet: only the switches are
-        // real; "active" and the set speed stay "not available".
         vcan_pt_cruise_t m;
         memset(&m, 0xFF, sizeof(m));
         map_digital(c, CRUISE_MAP, &m.states);
+        vcan_state_set(&m.states, VCAN_CRUISE_ENABLED, c.cruise_enabled);
+        vcan_state_set(&m.states, VCAN_CRUISE_ACTIVE, c.cruise_active);
         m.set_speed = vcan_enc_speed_mph(c.cruise_set_mph);
         sender.send(m);
         break;
