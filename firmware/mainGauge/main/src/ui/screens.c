@@ -53,7 +53,7 @@ void create_screen_main() {
                     lv_meter_set_indicator_end_value(obj, indicator, 140);
                 }
                 {
-                    lv_meter_indicator_t *indicator = lv_meter_add_needle_line(obj, scale, 3, lv_color_hex(0xff7a00), -23);
+                    lv_meter_indicator_t *indicator = lv_meter_add_needle_line(obj, scale, 9, lv_color_hex(0xff7a00), -23);
                     state->speed_indicator = indicator;
                     lv_meter_set_indicator_value(obj, indicator, 0);
                 }
@@ -90,7 +90,7 @@ void create_screen_main() {
                     lv_meter_set_indicator_end_value(obj, indicator, 250);
                 }
                 {
-                    lv_meter_indicator_t *indicator = lv_meter_add_needle_line(obj, scale, 3, lv_color_hex(0xff7a00), -23);
+                    lv_meter_indicator_t *indicator = lv_meter_add_needle_line(obj, scale, 9, lv_color_hex(0xff7a00), -23);
                     state->tach_indicator = indicator;
                     lv_meter_set_indicator_value(obj, indicator, 0);
                 }

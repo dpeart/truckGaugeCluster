@@ -53,7 +53,7 @@ void create_screen_main() {
                     lv_meter_set_indicator_end_value(obj, indicator, 140);
                 }
                 {
-                    lv_meter_indicator_t *indicator = lv_meter_add_needle_line(obj, scale, 3, lv_color_hex(0xff7a00), -23);
+                    lv_meter_indicator_t *indicator = lv_meter_add_needle_line(obj, scale, 9, lv_color_hex(0xff7a00), -23);
                     state->speed_indicator = indicator;
                     lv_meter_set_indicator_value(obj, indicator, 0);
                 }
@@ -90,7 +90,7 @@ void create_screen_main() {
                     lv_meter_set_indicator_end_value(obj, indicator, 250);
                 }
                 {
-                    lv_meter_indicator_t *indicator = lv_meter_add_needle_line(obj, scale, 3, lv_color_hex(0xff7a00), -23);
+                    lv_meter_indicator_t *indicator = lv_meter_add_needle_line(obj, scale, 9, lv_color_hex(0xff7a00), -23);
                     state->tach_indicator = indicator;
                     lv_meter_set_indicator_value(obj, indicator, 0);
                 }
@@ -163,7 +163,7 @@ void create_screen_main() {
             lv_obj_set_pos(obj, 334, 628);
             lv_obj_set_size(obj, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
             lv_obj_set_style_text_font(obj, &ui_font_roboto_mono_30, LV_PART_MAIN | LV_STATE_DEFAULT);
-            lv_obj_set_style_text_color(obj, lv_color_hex(0x000000), LV_PART_MAIN | LV_STATE_DEFAULT);
+            lv_obj_set_style_text_color(obj, lv_color_hex(0xfffcc7), LV_PART_MAIN | LV_STATE_DEFAULT);
             lv_obj_set_style_text_align(obj, LV_TEXT_ALIGN_RIGHT, LV_PART_MAIN | LV_STATE_DEFAULT);
             lv_obj_set_style_text_letter_space(obj, 0, LV_PART_MAIN | LV_STATE_DEFAULT);
             lv_label_set_text_static(obj, "0002306.7");
@@ -176,7 +176,7 @@ void create_screen_main() {
             lv_obj_set_size(obj, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
             lv_obj_set_style_text_font(obj, &ui_font_roboto_condensed_80, LV_PART_MAIN | LV_STATE_DEFAULT);
             lv_obj_set_style_align(obj, LV_ALIGN_CENTER, LV_PART_MAIN | LV_STATE_DEFAULT);
-            lv_obj_set_style_text_color(obj, lv_color_hex(0xffffcf), LV_PART_MAIN | LV_STATE_DEFAULT);
+            lv_obj_set_style_text_color(obj, lv_color_hex(0xfffcc7), LV_PART_MAIN | LV_STATE_DEFAULT);
             lv_label_set_text_static(obj, "000");
         }
     }
