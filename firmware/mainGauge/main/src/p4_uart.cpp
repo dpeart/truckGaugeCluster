@@ -324,5 +324,5 @@ void start_uart_rx_task(void)
     ESP_ERROR_CHECK(uart_set_pin(UART_PORT, UART_TX_PIN, UART_RX_PIN, UART_RTS_PIN, UART_CTS_PIN));
     ESP_ERROR_CHECK(uart_driver_install(UART_PORT, 8192, 8192, 0, NULL, ESP_INTR_FLAG_IRAM));
 
-    xTaskCreate(uart_rx_task, "p4_uart_rx_task", 8192, NULL, 5, NULL);
+    xTaskCreatePinnedToCore(uart_rx_task, "p4_uart_rx_task", 8192, NULL, 5, NULL, 0); // core 0: keep comms off the LVGL core
 }

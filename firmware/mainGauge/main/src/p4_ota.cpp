@@ -230,7 +230,7 @@ void p4_ota_init(void)
 
     // FIX 2: Increase the task stack size from 4096 to 8192.
     // This gives the task plenty of workspace to handle a local 4.1KB ota_event_t struct.
-    xTaskCreate(p4_ota_task, "p4_ota_task", 8192, NULL, 8, NULL);
+    xTaskCreatePinnedToCore(p4_ota_task, "p4_ota_task", 8192, NULL, 8, NULL, 0); // core 0: keep comms off the LVGL core
 }
 
 void p4_ota_queue_chunk(const uint8_t *data, uint32_t len)

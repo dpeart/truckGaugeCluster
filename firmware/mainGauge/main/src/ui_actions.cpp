@@ -1,4 +1,5 @@
 #include "ui_actions.h"
+#include <cstring>
 #include "esp_log.h"
 #include "lvgl.h"
 #include "actions.h"
@@ -16,7 +17,16 @@ extern StatsModule stats;
 #include "esp_timer.h"
 
 static const char *TAG_UI = "UI";
-static uint32_t settings_entered_ms = 0;
+// Time the current screen started loading. Buttons ignore clicks for
+// SCREEN_GRACE_MS afterwards (swipe animation is 300 ms) so a swipe that
+// lands a finger on a button cannot trigger it.
+static uint32_t screen_entered_ms = 0;
+static constexpr uint32_t SCREEN_GRACE_MS = 800;
+
+static inline uint32_t now_ms()
+{
+    return static_cast<uint32_t>(esp_timer_get_time() / 1000ULL);
+}
 
 // ------------------------------------------------------------
 // Circular Screen Navigation Array
@@ -105,6 +115,7 @@ static void load_screen_by_index(int target_index, bool is_next = true)
 
     // Parameters: (target_scr, anim_type, time_ms, delay_ms, auto_del)
     // MUST keep auto_del = false so EEZ Studio screen objects remain in memory!
+    screen_entered_ms = now_ms();
     lv_scr_load_anim(target_scr, anim, 300, 0, false);
 }
 
@@ -154,35 +165,78 @@ void action_switch_screen(lv_event_t *e)
 
 // ------------------------------------------------------------
 // Button actions
+//
+// Bound to LV_EVENT_CLICKED (not PRESSED). CLICKED alone is not enough:
+// buttons have PRESS_LOCK, so a swipe that *starts* on a button still
+// produces CLICKED on release. We therefore also drop any click whose press
+// turned into a gesture, and any click during the screen-load grace period.
 // ------------------------------------------------------------
+
+static void c6_reset_confirm_cb(lv_event_t *e)
+{
+    lv_obj_t *mbox = lv_event_get_current_target(e);
+    const char *btn = lv_msgbox_get_active_btn_text(mbox);
+    if (btn != nullptr && strcmp(btn, "Reset") == 0)
+    {
+        ESP_LOGW(TAG_UI, "C6 Reset confirmed");
+        send_mode_factory_reset();
+    }
+    else
+    {
+        ESP_LOGI(TAG_UI, "C6 Reset cancelled");
+    }
+    lv_msgbox_close(mbox);
+}
+
+static void show_c6_reset_confirm()
+{
+    static const char *btns[] = {"Reset", "Cancel", ""};
+    lv_obj_t *mbox = lv_msgbox_create(nullptr, "C6 Reset",
+                                      "Factory-reset the C6?\nIts saved settings will be erased.",
+                                      btns, false);
+    lv_obj_set_style_text_font(mbox, &lv_font_montserrat_28, LV_PART_MAIN);
+    lv_obj_set_width(mbox, 520);
+
+    // The default button row is sized for the 14 px theme font; at 28 px the
+    // two labels get clipped into one ("ResetCance"). Size it for the font.
+    lv_obj_t *btnm = lv_msgbox_get_btns(mbox);
+    lv_obj_set_size(btnm, 460, 80);
+    lv_obj_set_style_pad_column(btnm, 40, LV_PART_MAIN);
+    lv_obj_set_style_bg_color(btnm, lv_color_hex(0xff3b1f), LV_PART_ITEMS); // both buttons...
+    lv_btnmatrix_set_btn_ctrl(btnm, 1, LV_BTNMATRIX_CTRL_CHECKED);           // ...Cancel uses the checked colour
+    lv_obj_set_style_bg_color(btnm, lv_color_hex(0x505050), LV_PART_ITEMS | LV_STATE_CHECKED);
+
+    lv_obj_center(mbox);
+    lv_obj_add_event_cb(mbox, c6_reset_confirm_cb, LV_EVENT_VALUE_CHANGED, nullptr);
+}
+
 void action_button_pressed(lv_event_t *e)
 {
-    int id = (int)lv_event_get_user_data(e);
+    int id = (int)(intptr_t)lv_event_get_user_data(e);
 
-    ESP_LOGI(TAG_UI, "Config button pressed, id=%d", id);
+    lv_indev_t *indev = lv_indev_get_act();
+    if (indev != nullptr && lv_indev_get_gesture_dir(indev) != LV_DIR_NONE)
+    {
+        ESP_LOGW(TAG_UI, "Ignoring button %d: press turned into a swipe", id);
+        return;
+    }
+    if (now_ms() - screen_entered_ms < SCREEN_GRACE_MS)
+    {
+        ESP_LOGW(TAG_UI, "Ignoring button %d: within screen-load grace period", id);
+        return;
+    }
+
+    ESP_LOGI(TAG_UI, "Button clicked, id=%d", id);
 
     switch (id)
     {
     case 0: // P4 OTA toggle
-    {
-        uint32_t now_ms = static_cast<uint32_t>(esp_timer_get_time() / 1000ULL);
-
-        // Guard against accidental ghost clicks from swiping onto the screen
-        if (now_ms - settings_entered_ms < 500)
-        {
-            ESP_LOGW(TAG_UI, "Ignoring reset click: within 500ms screen activation grace period");
-            break;
-        }
-
-        ESP_LOGI(TAG_UI, "P4 OTA pressed");
         if (current_mode == p4_mode_t::P4_OTA)
         {
             if (!ota_upload_in_progress)
             {
                 ESP_LOGW(TAG_UI, "Canceling P4 OTA, returning to telemetry");
-                send_mode_telemetry();
-                ota_upload_in_progress = false;
-                current_mode = p4_mode_t::TELEMETRY;
+                send_mode_telemetry(); // sets TELEMETRY via p4_set_mode()
             }
             else
             {
@@ -194,44 +248,20 @@ void action_button_pressed(lv_event_t *e)
             send_mode_p4_ota();
         }
         break;
-    }
 
     case 1: // P4 Reboot
-    {
-        uint32_t now_ms = static_cast<uint32_t>(esp_timer_get_time() / 1000ULL);
-
-        // Guard against accidental ghost clicks from swiping onto the screen
-        if (now_ms - settings_entered_ms < 500)
-        {
-            ESP_LOGW(TAG_UI, "Ignoring reset click: within 500ms screen activation grace period");
-            break;
-        }
-
-        ESP_LOGI(TAG_UI, "P4 Reboot pressed");
+        ESP_LOGI(TAG_UI, "P4 Reboot");
         esp_restart();
         break;
-    }
 
-    case 2: // P4 Reset
+    case 2: // P4 factory reset (no button on the Settings screen at present)
     {
-        uint32_t now_ms = static_cast<uint32_t>(esp_timer_get_time() / 1000ULL);
-
-        // Guard against accidental ghost clicks from swiping onto the screen
-        if (now_ms - settings_entered_ms < 500)
-        {
-            ESP_LOGW(TAG_UI, "Ignoring reset click: within 500ms screen activation grace period");
-            break;
-        }
-
-        ESP_LOGI(TAG_UI, "P4 Reset pressed");
+        ESP_LOGW(TAG_UI, "P4 factory reset");
         ESP_ERROR_CHECK(nvs_flash_erase());
         ESP_ERROR_CHECK(nvs_flash_init());
 
         const esp_partition_t *factory = esp_partition_find_first(
-            ESP_PARTITION_TYPE_APP,
-            ESP_PARTITION_SUBTYPE_APP_FACTORY,
-            NULL);
-
+            ESP_PARTITION_TYPE_APP, ESP_PARTITION_SUBTYPE_APP_FACTORY, NULL);
         if (factory)
         {
             ESP_LOGI(TAG_UI, "Setting boot partition to factory: %s", factory->label);
@@ -241,31 +271,17 @@ void action_button_pressed(lv_event_t *e)
         {
             ESP_LOGE(TAG_UI, "Factory partition not found!");
         }
-
         esp_restart();
         break;
     }
 
     case 10: // C6 OTA toggle
-    {
-        uint32_t now_ms = static_cast<uint32_t>(esp_timer_get_time() / 1000ULL);
-
-        // Guard against accidental ghost clicks from swiping onto the screen
-        if (now_ms - settings_entered_ms < 500)
-        {
-            ESP_LOGW(TAG_UI, "Ignoring reset click: within 500ms screen activation grace period");
-            break;
-        }
-
-        ESP_LOGI(TAG_UI, "C6 OTA pressed");
         if (current_mode == p4_mode_t::C6_OTA)
         {
             if (!ota_upload_in_progress)
             {
                 ESP_LOGW(TAG_UI, "Canceling C6 OTA, returning to telemetry");
-                ota_upload_in_progress = false;
                 send_mode_telemetry();
-                current_mode = p4_mode_t::TELEMETRY;
             }
             else
             {
@@ -274,77 +290,29 @@ void action_button_pressed(lv_event_t *e)
         }
         else
         {
-            uint32_t now_ms = static_cast<uint32_t>(esp_timer_get_time() / 1000ULL);
-
-            // Guard against accidental ghost clicks from swiping onto the screen
-            if (now_ms - settings_entered_ms < 500)
-            {
-                ESP_LOGW(TAG_UI, "Ignoring reset click: within 500ms screen activation grace period");
-                break;
-            }
             send_mode_c6_ota();
         }
         break;
-    }
 
     case 11: // C6 Reboot
-    {
-        uint32_t now_ms = static_cast<uint32_t>(esp_timer_get_time() / 1000ULL);
-
-        // Guard against accidental ghost clicks from swiping onto the screen
-        if (now_ms - settings_entered_ms < 500)
-        {
-            ESP_LOGW(TAG_UI, "Ignoring reset click: within 500ms screen activation grace period");
-            break;
-        }
-
-        ESP_LOGI(TAG_UI, "C6 Reboot pressed");
+        ESP_LOGI(TAG_UI, "C6 Reboot");
         send_mode_reboot();
         break;
-    }
 
-    case 12: // C6 Reset
-    {
-        uint32_t now_ms = static_cast<uint32_t>(esp_timer_get_time() / 1000ULL);
-
-        // Guard against accidental ghost clicks from swiping onto the screen
-        if (now_ms - settings_entered_ms < 500)
-        {
-            ESP_LOGW(TAG_UI, "Ignoring reset click: within 500ms screen activation grace period");
-            break;
-        }
-
-        ESP_LOGI(TAG_UI, "C6 Reset pressed");
-        send_mode_factory_reset();
+    case 12: // C6 factory reset — destructive, ask first
+        show_c6_reset_confirm();
         break;
-    }
 
-    case 100: // Stats START button
-    {
-        uint32_t now_ms = static_cast<uint32_t>(esp_timer_get_time() / 1000ULL);
-
-        // Guard against accidental ghost clicks from swiping onto the screen
-        if (now_ms - settings_entered_ms < 500)
-        {
-            ESP_LOGW(TAG_UI, "Ignoring stats start click: within 500ms screen activation grace period");
-            break;
-        }
-
-        ESP_LOGI(TAG_UI, "Stats START pressed");
+    case 100: // Stats START
         if (objects.stats_screen == nullptr)
         {
             ESP_LOGW(TAG_UI, "Stats START: stats_screen object missing");
             break;
         }
-
-        // Keep system mode in TELEMETRY so telemetry packet processing stays active
-        p4_set_mode(p4_mode_t::TELEMETRY);
-
-        // Prepare line buffers & arm state machine (ARMED)
+        p4_set_mode(p4_mode_t::TELEMETRY); // keep telemetry flowing
         stats.lvglInit();
         stats.start();
         break;
-    }
 
     default:
         ESP_LOGW(TAG_UI, "Unknown button ID: %d", id);
