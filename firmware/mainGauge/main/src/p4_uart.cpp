@@ -12,7 +12,7 @@
 #include "vcan_receiver.h"
 
 static const char *TAG = "P4_UART";
-bool ota_upload_in_progress = false;
+volatile bool ota_upload_in_progress = false;
 extern QueueHandle_t ota_queue;
 
 #define UART_PORT UART_NUM_1
@@ -32,45 +32,36 @@ uint8_t calc_crc(const uint8_t *data, int len)
     return crc;
 }
 
-// Synchronous Transmission Function
+// Called from the UART RX task, the OTA task and the LVGL task, so the
+// header/payload/checksum writes are serialised by a mutex: without it two
+// senders can interleave into one corrupt frame.
 void uart_send_frame(uint8_t cmd, const uint8_t *payload, uint16_t len)
 {
+    static SemaphoreHandle_t tx_mutex = xSemaphoreCreateMutex(); // thread-safe C++ static init
+
     if (len > MAX_PAYLOAD)
         len = MAX_PAYLOAD;
+    if (payload == nullptr)
+        len = 0;
 
-    uint32_t magic = FRAME_MAGIC;
     uint8_t header[7];
-
-    header[0] = (uint8_t)(magic & 0xFF);
-    header[1] = (uint8_t)((magic >> 8) & 0xFF);
-    header[2] = (uint8_t)((magic >> 16) & 0xFF);
-    header[3] = (uint8_t)((magic >> 24) & 0xFF);
+    header[0] = (uint8_t)(FRAME_MAGIC & 0xFF);
+    header[1] = (uint8_t)((FRAME_MAGIC >> 8) & 0xFF);
+    header[2] = (uint8_t)((FRAME_MAGIC >> 16) & 0xFF);
+    header[3] = (uint8_t)((FRAME_MAGIC >> 24) & 0xFF);
     header[4] = cmd;
     header[5] = (uint8_t)(len & 0xFF);
     header[6] = (uint8_t)((len >> 8) & 0xFF);
 
-    // Dynamic verification buffer matching the entire frame contents
-    uint8_t *tmp = (uint8_t *)malloc(7 + len);
-    if (!tmp)
-    {
-        ESP_LOGE(TAG, "TX Allocation Failure");
-        return;
-    }
+    // XOR checksum over header + payload, computed in place (no heap copy)
+    const uint8_t crc = calc_crc(header, 7) ^ calc_crc(payload, len);
 
-    memcpy(&tmp[0], header, 7);
-    if (len > 0 && payload != NULL)
-        memcpy(&tmp[7], payload, len);
-
-    uint8_t crc = calc_crc(tmp, 7 + len);
-    free(tmp);
-
-    // Contiguous physical wire send
+    xSemaphoreTake(tx_mutex, portMAX_DELAY);
     uart_write_bytes(UART_PORT, header, 7);
-    if (len > 0 && payload != NULL)
-    {
+    if (len > 0)
         uart_write_bytes(UART_PORT, payload, len);
-    }
     uart_write_bytes(UART_PORT, &crc, 1);
+    xSemaphoreGive(tx_mutex);
 }
 
 static void handle_command(uint8_t cmd, uint8_t *payload, uint16_t len)
@@ -87,7 +78,10 @@ static void handle_command(uint8_t cmd, uint8_t *payload, uint16_t len)
         break;
 
     case CMD_BOOTED:
+        // A freshly booted C6 is always in telemetry mode. Any OTA session it
+        // was feeding is dead; the OTA task aborts it after its idle timeout.
         ESP_LOGI(TAG, "C6 reports BOOTED");
+        p4_set_mode(p4_mode_t::TELEMETRY);
         break;
 
         // ---------------------------------------------------------
@@ -101,8 +95,12 @@ static void handle_command(uint8_t cmd, uint8_t *payload, uint16_t len)
             break;
         }
 
-        // Auto-recover to TELEMETRY mode ONLY if we aren't mid-OTA
-        if (current_mode != p4_mode_t::TELEMETRY && !ota_upload_in_progress)
+        // The C6 only forwards VCAN frames while it is in telemetry mode, so
+        // frames arriving mean it is. Do not act on that for a while after we
+        // asked the C6 to change mode: frames already in flight would undo
+        // the request before the C6 confirms it.
+        if (current_mode != p4_mode_t::TELEMETRY && !ota_upload_in_progress &&
+            p4_ms_since_mode_request() > MODE_REQUEST_HOLDOFF_MS)
         {
             ESP_LOGI(TAG, "Stray state recovery: Forcing mode back to TELEMETRY");
             p4_set_mode(p4_mode_t::TELEMETRY);
@@ -126,16 +124,25 @@ static void handle_command(uint8_t cmd, uint8_t *payload, uint16_t len)
 
     case CMD_STREAM_FIRMWARE:
     {
-        ESP_LOGI(TAG, "CMD_STREAM_FIRMWARE: len=%u", len);
-        ota_upload_in_progress = true;
-        p4_ota_queue_chunk(payload, len);
+        // Payload: [offset u32 LE][data]
+        if (len <= 4)
+        {
+            ESP_LOGE(TAG, "Firmware chunk too short (%u)", len);
+            uart_send_frame(CMD_NACK, nullptr, 0);
+            break;
+        }
+        uint32_t offset;
+        memcpy(&offset, payload, sizeof(offset));
+        ESP_LOGD(TAG, "CMD_STREAM_FIRMWARE: offset=%lu len=%u", (unsigned long)offset, len - 4);
+        p4_ota_queue_chunk(offset, payload + 4, len - 4);
         break;
     }
 
     case CMD_STREAM_FIRMWARE_DONE:
     {
+        // The OTA task replies ACK/NACK once finalize has actually run, and
+        // clears ota_upload_in_progress itself.
         ESP_LOGI(TAG, "Received OTA DONE from C6");
-        ota_upload_in_progress = false;
         p4_ota_finalize_event();
         break;
     }
@@ -177,7 +184,8 @@ static void handle_command(uint8_t cmd, uint8_t *payload, uint16_t len)
     }
 
     case CMD_C6_UPLOAD_END:
-        ota_upload_in_progress = false;
+        // Sent by the C6 after updating *itself*; nothing to do on the P4.
+        ESP_LOGI(TAG, "C6 reports its own upload finished");
         break;
 
     default:
@@ -218,7 +226,7 @@ static void uart_rx_task(void *arg)
 
         if (shift_reg == FRAME_MAGIC)
         {
-            ESP_LOGI(TAG, "[SYNC MATCH] Found MAGIC preamble. Intercepting header...");
+            ESP_LOGD(TAG, "[SYNC MATCH] Found MAGIC preamble. Intercepting header...");
             shift_reg = 0; // Clear to prevent recursive loops on sequential bytes
 
             // PHASE 2: Parse remaining fixed header metadata (CMD [1B] + LEN [2B])
@@ -233,7 +241,7 @@ static void uart_rx_task(void *arg)
             uint8_t cmd = header_meta[0];
             uint16_t len = header_meta[1] | ((uint16_t)header_meta[2] << 8);
 
-            ESP_LOGI(TAG, "[STREAM LOCK] CMD: 0x%02X | Expected Payload Size: %u bytes", cmd, len);
+            ESP_LOGD(TAG, "[STREAM LOCK] CMD: 0x%02X | Expected Payload Size: %u bytes", cmd, len);
 
             if (len > MAX_PAYLOAD)
             {
@@ -244,7 +252,7 @@ static void uart_rx_task(void *arg)
 
             // PHASE 3: Read Exact Payload and Checksum Block Directly
             uint32_t total_to_fetch = len + 1; // Content Payload + 1 Checksum Byte
-            ESP_LOGI(TAG, "[FETCH START] Extracting %u bytes directly from Ring Buffer...", total_to_fetch);
+            ESP_LOGD(TAG, "[FETCH START] Extracting %u bytes directly from Ring Buffer...", total_to_fetch);
 
             int total_fetched = 0;
             bool fetch_success = true;
@@ -265,7 +273,7 @@ static void uart_rx_task(void *arg)
 
                 total_fetched += fetched;
                 // THIS LOG HELPS YOU TRACK STALL POINT GRAPHICALLY:
-                ESP_LOGI(TAG, "[COUNTERS] Pulled slice: +%d bytes (%d / %u total)", fetched, total_fetched, total_to_fetch);
+                ESP_LOGD(TAG, "[COUNTERS] Pulled slice: +%d bytes (%d / %u total)", fetched, total_fetched, total_to_fetch);
             }
 
             if (!fetch_success)
@@ -293,7 +301,7 @@ static void uart_rx_task(void *arg)
 
             if (calculated_crc == wire_crc)
             {
-                ESP_LOGI(TAG, "[SUCCESS] CRC Match (0x%02X). Passing to command handler.", calculated_crc);
+                ESP_LOGD(TAG, "[SUCCESS] CRC Match (0x%02X). Passing to command handler.", calculated_crc);
                 handle_command(cmd, payload, len);
             }
             else

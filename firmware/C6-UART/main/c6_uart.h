@@ -38,13 +38,30 @@ typedef enum {
     CMD_C6_UPLOAD_END        = 0x33
 } c6_uart_cmd_t;
 
-extern volatile c6_uart_cmd_t last_received_cmd;
+// CMD_STREAM_FIRMWARE payload: [offset u32 LE][data]. The offset lets the P4
+// recognise a chunk it already wrote (its ACK was lost and we resent it).
+#define FW_CHUNK_HDR  4
+#define FW_CHUNK_DATA (MAX_PAYLOAD - FW_CHUNK_HDR)
+
+typedef enum {
+    LINK_ACK,
+    LINK_NACK,
+    LINK_TIMEOUT
+} link_reply_t;
 
 // API Prototypes
 void start_uart_rx_task(void);
 void uart_send_frame(c6_uart_cmd_t cmd, const uint8_t *payload, uint16_t len);
 void uart_send_vcan_frame(const uint8_t *data, uint16_t len);
-void uart_send_firmware_chunk(const uint8_t *data, uint16_t len);
-bool wait_for_ack(uint32_t timeout_ms);
+
+// Send a frame and wait for the P4's ACK/NACK to *this* frame. Any reply that
+// was already pending (e.g. a NACK the P4 sent for a corrupt telemetry frame)
+// is discarded first.
+link_reply_t uart_request(c6_uart_cmd_t cmd, const uint8_t *payload, uint16_t len,
+                          uint32_t timeout_ms);
+
+// Send one firmware chunk (len <= FW_CHUNK_DATA) at the given image offset,
+// retrying on NACK/timeout. Returns true once the P4 has ACKed it.
+bool uart_send_firmware_chunk(uint32_t offset, const uint8_t *data, uint16_t len);
 
 #endif // C6_UART_H

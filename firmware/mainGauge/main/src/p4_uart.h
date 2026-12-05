@@ -15,7 +15,9 @@ extern "C" {
 void start_uart_rx_task(void);
 void uart_send_frame(uint8_t msg_type, const uint8_t *payload, uint16_t length);
 
-extern bool ota_upload_in_progress;
+// Set by the UART RX task when the C6 starts a P4 upload; cleared by the OTA
+// task when the session ends (finalize, failure or idle timeout).
+extern volatile bool ota_upload_in_progress;
 
 #ifdef __cplusplus
 }

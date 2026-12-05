@@ -110,16 +110,16 @@ static esp_err_t ota_post_handler(httpd_req_t *req)
     {
         ESP_LOGI(TAG, "P4 OTA: streaming firmware to P4");
 
-        last_received_cmd = 0; 
-
         uint32_t total_len = req->content_len;
-        uart_send_frame(CMD_C6_UPLOAD_BEGIN, (uint8_t *)&total_len, sizeof(total_len));
-        
         ESP_LOGI(TAG, "Waiting for P4 initializing OTA session...");
-        if (!wait_for_ack(15000))
+        link_reply_t r = uart_request(CMD_C6_UPLOAD_BEGIN, (uint8_t *)&total_len,
+                                      sizeof(total_len), 15000);
+        if (r != LINK_ACK)
         {
-            ESP_LOGE(TAG, "P4 failed to initialize session");
-            httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "P4 Initialization Timeout");
+            ESP_LOGE(TAG, "P4 failed to initialize session (%s)",
+                     r == LINK_NACK ? "NACK" : "timeout");
+            httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR,
+                                r == LINK_NACK ? "P4 rejected OTA begin" : "P4 Initialization Timeout");
             return ESP_FAIL;
         }
 
@@ -132,7 +132,8 @@ static esp_err_t ota_post_handler(httpd_req_t *req)
 
     while (remaining > 0)
     {
-        int to_read = MIN(remaining, MAX_PAYLOAD);
+        // P4 chunks carry a 4-byte offset, so read slightly less per chunk
+        int to_read = MIN(remaining, (target == OTA_TARGET_C6) ? MAX_PAYLOAD : FW_CHUNK_DATA);
         int recv_len = httpd_req_recv(req, buf, to_read);
 
         if (recv_len <= 0)
@@ -157,8 +158,13 @@ static esp_err_t ota_post_handler(httpd_req_t *req)
         }
         else
         {
-            last_received_cmd = 0;
-            uart_send_firmware_chunk((uint8_t *)buf, recv_len);
+            if (!uart_send_firmware_chunk((uint32_t)total_streamed, (uint8_t *)buf, recv_len))
+            {
+                // The P4 aborts its session on its own after a few seconds idle.
+                httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR,
+                                    "P4 did not accept firmware chunk");
+                return ESP_FAIL;
+            }
             total_streamed += recv_len;
         }
 
@@ -204,10 +210,19 @@ static esp_err_t ota_post_handler(httpd_req_t *req)
             return ESP_FAIL;
         }
 
-        ESP_LOGI(TAG, "P4 OTA stream complete. Informing P4...");
-        uart_send_frame(CMD_C6_UPLOAD_END, NULL, 0);
-        uart_send_frame(CMD_STREAM_FIRMWARE_DONE, NULL, 0);
+        // The P4 validates the image and sets its boot partition before
+        // replying, so the browser gets the real result. It reboots after ACK.
+        ESP_LOGI(TAG, "P4 OTA stream complete. Waiting for P4 to finalize...");
+        link_reply_t r = uart_request(CMD_STREAM_FIRMWARE_DONE, NULL, 0, 20000);
+        if (r != LINK_ACK)
+        {
+            ESP_LOGE(TAG, "P4 finalize failed (%s)", r == LINK_NACK ? "NACK" : "timeout");
+            httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR,
+                                r == LINK_NACK ? "P4 rejected the image" : "P4 finalize timeout");
+            return ESP_FAIL;
+        }
 
+        ESP_LOGI(TAG, "P4 accepted the image and is rebooting");
         httpd_resp_set_hdr(req, "Connection", "close");
         httpd_resp_sendstr(req, "OK");
     }

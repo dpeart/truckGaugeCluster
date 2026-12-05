@@ -48,6 +48,11 @@ void do_mode_c6_ota(void)
     {
         vTaskDelay(pdMS_TO_TICKS(100));
     }
+
+    // Cancelled (P4 asked for telemetry / PING): drop Wi-Fi back to ESP-NOW.
+    // Not when enter_ota_mode() redirected us to provisioning.
+    if (current_mode == MODE_TELEMETRY)
+        exit_ota_mode();
 }
 
 /********************************************************************
@@ -71,6 +76,8 @@ void do_mode_p4_ota(void)
     }
 
     ESP_LOGI(TAG, "Exiting P4 OTA mode");
+    if (current_mode == MODE_TELEMETRY)
+        exit_ota_mode();
 }
 
 /********************************************************************

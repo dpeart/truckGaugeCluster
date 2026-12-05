@@ -28,7 +28,7 @@ static SemaphoreHandle_t ack_sem = NULL;
 static SemaphoreHandle_t uart_mutex = NULL;
 
 bool ota_upload_in_progress = false;
-volatile c6_uart_cmd_t last_received_cmd = 0;
+static volatile c6_uart_cmd_t last_reply = 0;
 
 uint8_t calc_crc(const uint8_t *data, int len)
 {
@@ -55,36 +55,23 @@ void uart_send_frame(c6_uart_cmd_t cmd, const uint8_t *payload, uint16_t len)
 
     if (len > MAX_PAYLOAD)
         len = MAX_PAYLOAD;
+    if (payload == NULL)
+        len = 0;
+
+    uint8_t header[7];
+    header[0] = (uint8_t)(FRAME_MAGIC & 0xFF);
+    header[1] = (uint8_t)((FRAME_MAGIC >> 8) & 0xFF);
+    header[2] = (uint8_t)((FRAME_MAGIC >> 16) & 0xFF);
+    header[3] = (uint8_t)((FRAME_MAGIC >> 24) & 0xFF);
+    header[4] = (uint8_t)cmd;
+    header[5] = (uint8_t)(len & 0xFF);
+    header[6] = (uint8_t)((len >> 8) & 0xFF);
+
+    // XOR checksum over header + payload, computed in place (no heap copy)
+    uint8_t crc = calc_crc(header, 7) ^ calc_crc(payload, len);
 
     if (xSemaphoreTake(uart_mutex, portMAX_DELAY) == pdTRUE)
     {
-        uint32_t magic = FRAME_MAGIC;
-        static uint8_t header[7];
-
-        header[0] = (uint8_t)(magic & 0xFF);
-        header[1] = (uint8_t)((magic >> 8) & 0xFF);
-        header[2] = (uint8_t)((magic >> 16) & 0xFF);
-        header[3] = (uint8_t)((magic >> 24) & 0xFF);
-        header[4] = (uint8_t)cmd;
-        header[5] = (uint8_t)(len & 0xFF);
-        header[6] = (uint8_t)((len >> 8) & 0xFF);
-
-        // Scratchpad validation calculation
-        uint8_t *tmp = (uint8_t *)malloc(7 + len);
-        if (!tmp)
-        {
-            ESP_LOGE(TAG, "TX Heap allocation failure");
-            xSemaphoreGive(uart_mutex);
-            return;
-        }
-
-        memcpy(&tmp[0], header, 7);
-        if (len > 0 && payload != NULL)
-            memcpy(&tmp[7], payload, len);
-
-        uint8_t crc = calc_crc(tmp, 7 + len);
-        free(tmp);
-
         // Hardware Flow Backpressure verification
         size_t free_size = 0;
         while (1)
@@ -99,9 +86,8 @@ void uart_send_frame(c6_uart_cmd_t cmd, const uint8_t *payload, uint16_t len)
             vTaskDelay(pdMS_TO_TICKS(10));
         }
 
-        // Transmit out contiguous raw components directly
         uart_write_bytes(UART_PORT, header, 7);
-        if (len > 0 && payload != NULL)
+        if (len > 0)
         {
             uart_write_bytes(UART_PORT, payload, len);
         }
@@ -111,62 +97,54 @@ void uart_send_frame(c6_uart_cmd_t cmd, const uint8_t *payload, uint16_t len)
     }
 }
 
-bool wait_for_ack(uint32_t timeout_ms)
+link_reply_t uart_request(c6_uart_cmd_t cmd, const uint8_t *payload, uint16_t len,
+                          uint32_t timeout_ms)
 {
     if (ack_sem == NULL)
-        return false;
+        return LINK_TIMEOUT;
 
-    last_received_cmd = 0;
+    // Discard any reply that arrived before this request was sent.
+    xSemaphoreTake(ack_sem, 0);
+    last_reply = 0;
 
-    if (xSemaphoreTake(ack_sem, pdMS_TO_TICKS(timeout_ms)) == pdTRUE)
+    uart_send_frame(cmd, payload, len);
+
+    if (xSemaphoreTake(ack_sem, pdMS_TO_TICKS(timeout_ms)) != pdTRUE)
     {
-        if (last_received_cmd == CMD_ACK)
-        {
-            return true;
-        }
-        if (last_received_cmd == CMD_NACK)
-        {
-            return false;
-        }
+        ESP_LOGW(TAG, "No reply to CMD 0x%02X after %lu ms", (unsigned)cmd,
+                 (unsigned long)timeout_ms);
+        return LINK_TIMEOUT;
     }
-
-    ESP_LOGE("UART_ACK", "Timeout waiting for ACK after %lu ms", (unsigned long)timeout_ms);
-    return false;
+    return (last_reply == CMD_ACK) ? LINK_ACK : LINK_NACK;
 }
 
-// void uart_send_gauge_packet(const GaugePacket *pkt)
-// {
-//     uart_send_frame(CMD_STREAM_GAUGE, (const uint8_t *)pkt, sizeof(GaugePacket));
-// }
-
-void uart_send_firmware_chunk(const uint8_t *data, uint16_t len)
+bool uart_send_firmware_chunk(uint32_t offset, const uint8_t *data, uint16_t len)
 {
-    while (len > 0)
+    static uint8_t frame[MAX_PAYLOAD];
+    const int MAX_TRIES = 5;
+
+    if (len > FW_CHUNK_DATA)
+        return false;
+
+    frame[0] = (uint8_t)(offset & 0xFF);
+    frame[1] = (uint8_t)((offset >> 8) & 0xFF);
+    frame[2] = (uint8_t)((offset >> 16) & 0xFF);
+    frame[3] = (uint8_t)((offset >> 24) & 0xFF);
+    memcpy(&frame[FW_CHUNK_HDR], data, len);
+
+    for (int attempt = 1; attempt <= MAX_TRIES; attempt++)
     {
-        uint16_t chunk_len = (len > MAX_PAYLOAD) ? MAX_PAYLOAD : len;
+        link_reply_t r = uart_request(CMD_STREAM_FIRMWARE, frame, FW_CHUNK_HDR + len, 3000);
+        if (r == LINK_ACK)
+            return true;
 
-        ESP_LOGI(TAG, "Sending firmware frame to P4, size: %u bytes", chunk_len);
-        uart_send_frame(CMD_STREAM_FIRMWARE, data, chunk_len);
-
-        if (wait_for_ack(3000))
-        {
-            if (last_received_cmd == CMD_ACK)
-            {
-                data += chunk_len;
-                len -= chunk_len;
-            }
-            else if (last_received_cmd == CMD_NACK)
-            {
-                ESP_LOGW(TAG, "P4 rejected chunk (NACK), retrying...");
-                vTaskDelay(pdMS_TO_TICKS(50));
-            }
-        }
-        else
-        {
-            ESP_LOGE(TAG, "UART timeout waiting for P4 response");
-            return;
-        }
+        ESP_LOGW(TAG, "Chunk @%lu %s (attempt %d/%d)", (unsigned long)offset,
+                 r == LINK_NACK ? "NACKed" : "timed out", attempt, MAX_TRIES);
+        vTaskDelay(pdMS_TO_TICKS(50));
     }
+
+    ESP_LOGE(TAG, "Chunk @%lu failed after %d attempts", (unsigned long)offset, MAX_TRIES);
+    return false;
 }
 
 static void handle_command(c6_uart_cmd_t cmd, uint8_t *payload, uint16_t len)
@@ -175,7 +153,7 @@ static void handle_command(c6_uart_cmd_t cmd, uint8_t *payload, uint16_t len)
     {
     case CMD_ACK:
     case CMD_NACK:
-        last_received_cmd = cmd;
+        last_reply = cmd;
         if (ack_sem)
         {
             xSemaphoreGive(ack_sem);
@@ -185,12 +163,11 @@ static void handle_command(c6_uart_cmd_t cmd, uint8_t *payload, uint16_t len)
     case CMD_PING:
         ESP_LOGI(TAG, "Received PING from P4 (Reboot/Sync detected). Forcing state to TELEMETRY mode.");
 
-        // Force the C6 mode back to normal operation
+        // Force the C6 mode back to normal operation. The mode loop in main.c
+        // tears down any OTA Wi-Fi/HTTP session; doing it here would block
+        // this RX task for hundreds of ms.
         current_mode = MODE_TELEMETRY;
         ota_upload_in_progress = false;
-
-        // Shut down any active OTA network listeners/Wi-Fi configurations
-        exit_ota_mode();
 
         // Acknowledge back to P4
         uart_send_frame(CMD_PONG, NULL, 0);
@@ -222,8 +199,7 @@ static void handle_command(c6_uart_cmd_t cmd, uint8_t *payload, uint16_t len)
 
     case CMD_MODE_TELEMETRY:
         ESP_LOGW("C6_MODE", "Switching to TELEMETRY mode");
-        exit_ota_mode();
-        current_mode = MODE_TELEMETRY;
+        current_mode = MODE_TELEMETRY; // mode loop exits OTA (see c6_modes.c)
         ota_upload_in_progress = false;
         break;
 
@@ -329,9 +305,9 @@ void start_uart_rx_task(void)
         .rx_flow_ctrl_thresh = 64,
         .source_clk = UART_SCLK_DEFAULT};
 
-    ESP_ERROR_CHECK(uart_driver_install(UART_PORT, 8192, 8192, 0, NULL, 0));
     ESP_ERROR_CHECK(uart_param_config(UART_PORT, &cfg));
     ESP_ERROR_CHECK(uart_set_pin(UART_PORT, UART_TX_PIN, UART_RX_PIN, UART_RTS_PIN, UART_CTS_PIN));
+    ESP_ERROR_CHECK(uart_driver_install(UART_PORT, 8192, 8192, 0, NULL, 0));
 
     xTaskCreate(uart_rx_task, "uart_rx_task", 4096, NULL, 5, NULL);
 }

@@ -10,6 +10,7 @@
 #include "freertos/task.h" // vTaskDelay, pdMS_TO_TICKS
 #include <string.h>
 #include <inttypes.h>
+#include "esp_timer.h"
 
 static const char *TAG = "P4_OTA";
 
@@ -74,22 +75,63 @@ void p4_ota_write(const uint8_t *data, uint32_t len)
 
 void p4_ota_finalize_event(void)
 {
-    ota_event_t evt = {};
+    static ota_event_t evt; // 4 KB: keep it off the RX task stack
+    memset(&evt, 0, sizeof(evt));
     evt.type = OTA_EVENT_FINALIZE;
-    xQueueSend(ota_queue, &evt, 0);
+    xQueueSend(ota_queue, &evt, portMAX_DELAY);
 }
 
+static inline uint32_t ota_now_ms()
+{
+    return static_cast<uint32_t>(esp_timer_get_time() / 1000ULL);
+}
+
+// No traffic from the C6 for this long while an upload is open means the
+// C6 (or its HTTP client) is gone: abort so the UI is not stuck in "OTA".
+static constexpr uint32_t OTA_IDLE_TIMEOUT_MS = 15000;
+static uint32_t last_activity_ms = 0;
+
+static void ota_session_abort(const char *why)
+{
+    ESP_LOGW(TAG, "Aborting OTA session: %s", why);
+    if (ota_active)
+    {
+        esp_ota_abort(ota_handle);
+        ota_active = false;
+    }
+    ota_upload_in_progress = false;
+}
+
+// Replies ACK only once the image is verified and set as the boot partition,
+// then reboots. Any failure is NACKed so the C6 can tell the browser.
 void p4_ota_finalize()
 {
     if (!ota_active)
+    {
+        ESP_LOGE(TAG, "Finalize without an open OTA session");
+        uart_send_frame(CMD_NACK, NULL, 0);
+        ota_upload_in_progress = false;
         return;
+    }
 
     ESP_LOGI(TAG, "Total OTA bytes written: %" PRIu32, total_bytes_written);
 
-    esp_err_t err = esp_ota_end(ota_handle);
+    if (ota_total_expected_bytes > 0 && total_bytes_written != ota_total_expected_bytes)
+    {
+        ESP_LOGE(TAG, "Size mismatch: wrote %" PRIu32 " of %u bytes",
+                 total_bytes_written, (unsigned)ota_total_expected_bytes);
+        ota_session_abort("incomplete image");
+        uart_send_frame(CMD_NACK, NULL, 0);
+        return;
+    }
+
+    esp_err_t err = esp_ota_end(ota_handle); // also frees the handle on failure
+    ota_active = false;
     if (err != ESP_OK)
     {
         ESP_LOGE(TAG, "esp_ota_end failed: %s", esp_err_to_name(err));
+        ota_upload_in_progress = false;
+        uart_send_frame(CMD_NACK, NULL, 0);
         return;
     }
 
@@ -97,11 +139,14 @@ void p4_ota_finalize()
     if (err != ESP_OK)
     {
         ESP_LOGE(TAG, "esp_ota_set_boot_partition failed: %s", esp_err_to_name(err));
+        ota_upload_in_progress = false;
+        uart_send_frame(CMD_NACK, NULL, 0);
         return;
     }
 
-    ESP_LOGI(TAG, "P4 OTA complete â€” rebooting!");
-    vTaskDelay(pdMS_TO_TICKS(500));
+    ESP_LOGI(TAG, "P4 OTA complete — rebooting!");
+    uart_send_frame(CMD_ACK, NULL, 0);
+    vTaskDelay(pdMS_TO_TICKS(500)); // let the ACK leave the UART
     esp_restart();
 }
 
@@ -111,107 +156,125 @@ void p4_ota_task(void *arg)
 
     for (;;)
     {
-        if (xQueueReceive(ota_queue, &evt, portMAX_DELAY))
+        if (xQueueReceive(ota_queue, &evt, pdMS_TO_TICKS(1000)) != pdTRUE)
         {
-            // ============================================================
-            // 1. INITIALIZE OTA SESSION (OTA_EVENT_BEGIN)
-            // ============================================================
-            if (evt.type == OTA_EVENT_BEGIN)
+            if (ota_upload_in_progress &&
+                ota_now_ms() - last_activity_ms > OTA_IDLE_TIMEOUT_MS)
             {
-                ESP_LOGI(TAG, "OTA_EVENT_BEGIN: Initializing OTA session for %u bytes...",
-                         (unsigned)evt.len);
+                ota_session_abort("no data from C6");
+            }
+            continue;
+        }
 
-                // Cache metrics
-                ota_total_expected_bytes = evt.len;
-                total_bytes_written = 0;
-                last_ui_percent = 0;
+        last_activity_ms = ota_now_ms();
 
-                update_partition = esp_ota_get_next_update_partition(NULL);
-                if (update_partition != NULL)
-                {
-                    ESP_LOGI(TAG, "Using partition '%s' @ 0x%lx",
-                             update_partition->label,
-                             (unsigned long)update_partition->address);
+        // ============================================================
+        // 1. INITIALIZE OTA SESSION (OTA_EVENT_BEGIN)
+        // ============================================================
+        if (evt.type == OTA_EVENT_BEGIN)
+        {
+            ESP_LOGI(TAG, "OTA_EVENT_BEGIN: Initializing OTA session for %u bytes...",
+                     (unsigned)evt.len);
 
-                    esp_err_t err = esp_ota_begin(update_partition, evt.len, &ota_handle);
-                    if (err == ESP_OK)
-                    {
-                        ESP_LOGI(TAG, "OTA session initialized successfully! Ready for stream.");
-                        ota_active = true;
-
-                        // Single ACK to C6: "erase + begin" complete
-                        uart_send_frame(CMD_ACK, NULL, 0);
-                    }
-                    else
-                    {
-                        ESP_LOGE(TAG, "esp_ota_begin failed: %s", esp_err_to_name(err));
-                        ota_active = false;
-                        uart_send_frame(CMD_NACK, NULL, 0);
-                    }
-                }
-                else
-                {
-                    ESP_LOGE(TAG, "Failed to locate OTA partition.");
-                    ota_active = false;
-                    uart_send_frame(CMD_NACK, NULL, 0);
-                }
+            if (ota_active)
+            {
+                // A previous upload never finished (C6 rebooted, browser closed)
+                esp_ota_abort(ota_handle);
+                ota_active = false;
             }
 
-            // ============================================================
-            // 2. WRITE CHUNK (OTA_EVENT_CHUNK)
-            // ============================================================
-            else if (evt.type == OTA_EVENT_CHUNK)
+            ota_total_expected_bytes = evt.len;
+            total_bytes_written = 0;
+            last_ui_percent = 0;
+
+            update_partition = esp_ota_get_next_update_partition(NULL);
+            esp_err_t err = ESP_ERR_NOT_FOUND;
+            if (update_partition != NULL)
             {
-                if (!ota_active)
+                ESP_LOGI(TAG, "Using partition '%s' @ 0x%lx",
+                         update_partition->label,
+                         (unsigned long)update_partition->address);
+                err = esp_ota_begin(update_partition,
+                                    evt.len ? evt.len : OTA_SIZE_UNKNOWN, &ota_handle);
+            }
+
+            if (err == ESP_OK)
+            {
+                ESP_LOGI(TAG, "OTA session initialized successfully! Ready for stream.");
+                ota_active = true;
+                uart_send_frame(CMD_ACK, NULL, 0); // "erase + begin" complete
+            }
+            else
+            {
+                ESP_LOGE(TAG, "OTA begin failed: %s", esp_err_to_name(err));
+                ota_active = false;
+                ota_upload_in_progress = false;
+                uart_send_frame(CMD_NACK, NULL, 0);
+            }
+        }
+
+        // ============================================================
+        // 2. WRITE CHUNK (OTA_EVENT_CHUNK)
+        // ============================================================
+        else if (evt.type == OTA_EVENT_CHUNK)
+        {
+            if (!ota_active)
+            {
+                ESP_LOGE(TAG, "Chunk received but OTA not active — dropping!");
+                uart_send_frame(CMD_NACK, NULL, 0);
+                continue;
+            }
+
+            if (evt.offset + evt.len == total_bytes_written)
+            {
+                // We wrote this chunk but the C6 missed our ACK and resent it.
+                ESP_LOGW(TAG, "Duplicate chunk @%" PRIu32 ", re-ACKing", evt.offset);
+                uart_send_frame(CMD_ACK, NULL, 0);
+                continue;
+            }
+            if (evt.offset != total_bytes_written)
+            {
+                ESP_LOGE(TAG, "Out-of-order chunk @%" PRIu32 " (expected @%" PRIu32 ")",
+                         evt.offset, total_bytes_written);
+                uart_send_frame(CMD_NACK, NULL, 0);
+                continue;
+            }
+
+            esp_err_t err = esp_ota_write(ota_handle, evt.data, evt.len);
+            if (err == ESP_OK)
+            {
+                total_bytes_written += evt.len;
+                uart_send_frame(CMD_ACK, NULL, 0);
+
+                if (ota_total_expected_bytes > 0)
                 {
-                    ESP_LOGE(TAG, "Chunk received but OTA not active â€” dropping!");
-                    uart_send_frame(CMD_NACK, NULL, 0);
-                    continue;
-                }
-
-                ESP_LOGI(TAG, "OTA_EVENT_CHUNK: len=%u", (unsigned)evt.len);
-
-                esp_err_t err = esp_ota_write(ota_handle, evt.data, evt.len);
-                if (err == ESP_OK)
-                {
-                    total_bytes_written += evt.len;
-
-                    if (ota_total_expected_bytes > 0)
+                    uint32_t pct = (uint32_t)((uint64_t)total_bytes_written * 100 /
+                                              ota_total_expected_bytes);
+                    if (pct > 100)
+                        pct = 100;
+                    if (pct / 10 != last_ui_percent / 10)
                     {
-                        uint8_t current_percent =
-                            (uint32_t)(total_bytes_written * 100) / ota_total_expected_bytes;
-                        if (current_percent > 100)
-                            current_percent = 100;
-
-                        if (current_percent != last_ui_percent)
-                        {
-                            last_ui_percent = current_percent;
-                            ESP_LOGI(TAG, "OTA Progress: %u%% (%lu/%lu)",
-                                     current_percent,
-                                     (unsigned long)total_bytes_written,
-                                     (unsigned long)ota_total_expected_bytes);
-                        }
+                        ESP_LOGI(TAG, "OTA Progress: %lu%% (%lu/%lu)", (unsigned long)pct,
+                                 (unsigned long)total_bytes_written,
+                                 (unsigned long)ota_total_expected_bytes);
                     }
-
-                    ESP_LOGI(TAG, "Chunk write OK, sending ACK");
-                    uart_send_frame(CMD_ACK, NULL, 0);
-                }
-                else
-                {
-                    ESP_LOGE(TAG, "esp_ota_write failed: %s", esp_err_to_name(err));
-                    ESP_LOGW(TAG, "Sending NACK for failed chunk");
-                    uart_send_frame(CMD_NACK, NULL, 0);
+                    last_ui_percent = (uint8_t)pct;
                 }
             }
-
-            // ============================================================
-            // 3. FINALIZE (OTA_EVENT_FINALIZE)
-            // ============================================================
-            else if (evt.type == OTA_EVENT_FINALIZE)
+            else
             {
-                ESP_LOGI(TAG, "Finalizing P4 OTA...");
-                p4_ota_finalize();
+                ESP_LOGE(TAG, "esp_ota_write failed: %s", esp_err_to_name(err));
+                uart_send_frame(CMD_NACK, NULL, 0);
             }
+        }
+
+        // ============================================================
+        // 3. FINALIZE (OTA_EVENT_FINALIZE)
+        // ============================================================
+        else if (evt.type == OTA_EVENT_FINALIZE)
+        {
+            ESP_LOGI(TAG, "Finalizing P4 OTA...");
+            p4_ota_finalize();
         }
     }
 }
@@ -233,7 +296,7 @@ void p4_ota_init(void)
     xTaskCreatePinnedToCore(p4_ota_task, "p4_ota_task", 8192, NULL, 8, NULL, 0); // core 0: keep comms off the LVGL core
 }
 
-void p4_ota_queue_chunk(const uint8_t *data, uint32_t len)
+void p4_ota_queue_chunk(uint32_t offset, const uint8_t *data, uint32_t len)
 {
     // FIX: Lives in permanent RAM, completely removing the 4.1KB footprint from the stack
     static ota_event_t evt;
@@ -241,7 +304,15 @@ void p4_ota_queue_chunk(const uint8_t *data, uint32_t len)
     // Explicitly clear it since static variables retain data between calls
     memset(&evt, 0, sizeof(ota_event_t));
 
+    if (len > sizeof(evt.data))
+    {
+        ESP_LOGE(TAG, "OTA chunk too large (%" PRIu32 ")", len);
+        uart_send_frame(CMD_NACK, NULL, 0);
+        return;
+    }
+
     evt.type = OTA_EVENT_CHUNK;
+    evt.offset = offset;
     evt.len = len;
     memcpy(evt.data, data, len);
 

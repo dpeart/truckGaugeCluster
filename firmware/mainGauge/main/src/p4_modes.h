@@ -74,10 +74,15 @@ void send_mode_provisioning();
 // ---------------------------------------------------------
 // ACK handler (C6 → P4)
 // ---------------------------------------------------------
-void handle_ack(const uint8_t *payload, uint8_t len);
+void handle_ack(const uint8_t *payload, uint16_t len);
 
 // ---------------------------------------------------------
 // Mode API
 // ---------------------------------------------------------
 void p4_set_mode(p4_mode_t newMode);
 p4_mode_t p4_get_mode(void);
+
+// Time since the P4 last asked the C6 to change mode. While a request is
+// fresh, VCAN frames still in flight must not be read as "C6 is in telemetry".
+constexpr uint32_t MODE_REQUEST_HOLDOFF_MS = 3000;
+uint32_t p4_ms_since_mode_request(void);
