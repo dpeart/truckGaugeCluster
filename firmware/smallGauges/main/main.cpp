@@ -157,11 +157,13 @@ void gauge_task(void *arg)
             was_stale = is_stale;
         }
 
-        // Headlights (low or high beam) dim every small gauge's backlight.
+        // Any exterior lights (running, low or high beam) dim every small
+        // gauge's backlight, the same as the factory dash lights.
         vcan_body_signals_t sig;
         if (vcan::Receiver::instance().read(PGN_BODY_SIGNALS, sig))
         {
-            s_headlights_on = vcan_state_is_on(sig.states, VCAN_SIG_LOW_BEAM) ||
+            s_headlights_on = vcan_state_is_on(sig.states, VCAN_SIG_RUNNING_LIGHTS) ||
+                              vcan_state_is_on(sig.states, VCAN_SIG_LOW_BEAM) ||
                               vcan_state_is_on(sig.states, VCAN_SIG_HIGH_BEAM);
         }
 

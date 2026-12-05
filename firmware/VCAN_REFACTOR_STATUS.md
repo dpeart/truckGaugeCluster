@@ -84,4 +84,4 @@ All devices must be updated together. Old and new firmware can't talk: an old ga
 - **P4 FPS/CPU overlay off** (`CONFIG_LV_USE_PERF_MONITOR` removed from `sdkconfig.defaults`, off in `sdkconfig` and `sdkconfig.release`). Built, not flashed.
 - **Gauge 5 warnings:** added Low Oil Pressure (under 7 psi with the engine running, or pressure alone while engine speed is unknown) and Trans Temp (over 240 °F). Warnings are now ordered most serious first: oil, engine temp, trans temp, then the rest. The sim oil pressure now dips to 3 psi so the warning shows. Built; needs OTA.
 - **P4 readouts:** gear in the hub above the speed (R/N/1..; hidden when unknown), amber O/D OFF below the hub (assumes channel 1 is the O/D OFF lamp feed), and the cruise set speed in green beside the cruise icon (only while set). DAQ and P4 flashed.
-- Open: should the small gauges also dim on the running lights?
+- **Small gauges dim on the running lights** as well as low and high beam (all five updated by OTA).
