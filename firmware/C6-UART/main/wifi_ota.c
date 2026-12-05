@@ -17,7 +17,7 @@ static const char *TAG = "WIFI_OTA";
 
 #define HOSTNAME "maingauge"
 #define PROV_SSID "maingauge"
-#define PROV_POP  "truck123"
+#define PROV_POP  "abcd1234"
 
 static app_wifi_state_t s_wifi_state = APP_WIFI_STATE_INIT;
 bool g_ota_mode_enabled = false;
