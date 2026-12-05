@@ -1,218 +1,188 @@
+#include <stdio.h>
+#include <string.h>
+#include <math.h>
+
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+
+#include "driver/gpio.h"
+#include "driver/i2c.h"
+
 #include "esp_log.h"
-#include "esp_err.h"
-#include "esp_check.h"
-#include "esp_memory_utils.h"
-#include "esp_timer.h"
-#include "bsp/esp-bsp.h"
-#include "bsp/display.h"
-#include "images.h"
+#include <esp_timer.h>
+#include "esp_wifi.h"
+#include "esp_now.h"
+#include "nvs_flash.h"
+#include "esp_netif.h"
+#include "esp_event.h"
 
-#include <lvgl.h>
-#include "lv_demos.h"
+#include "Globals.h"
+#include "CruiseControl.h"
+#include "interruptHandlers.h"
+#include "vcan_protocol.h"
+#include "vcan_sender.h"
+#include "sender_sched.h"
+#include "daq_cache.h"
 
-#include "ui.h"
-#include "updateUI.h"
-#include "StatsModule.h"   // added for stats UI
-#include "vcan_receiver.h" // added for VCAN telemetry stream
+// -------------------- LOGGING --------------------
+static const char *TAG = "GaugeCluster";
 
-#include "SlaveBootHandler.h"
-#include "p4_uart.h"
-#include "p4_modes.h"
-#include "p4_ota.h"
+bool DEBUG_SIMULATION_MODE = true;
 
-static const char *TAG = "P4_MAIN";
-
-static SlaveBootHandler g_boot;
-
-// single StatsModule instance (UI thread / LVGL timer will use this)
-StatsModule stats;
-
-// ------------------------------------------------------------
-// LVGL Tick Callback (esp_timer hardware timer)
-// ------------------------------------------------------------
-static void lvgl_tick_cb(void *arg)
+// -------------------- Legacy I2C Init --------------------
+static void i2c_master_init(void)
 {
-    lv_tick_inc(1); // advance LVGL time by 1 ms accurately
+    i2c_config_t conf = {};
+    conf.mode = I2C_MODE_MASTER;
+    conf.sda_io_num = (gpio_num_t)I2C_MASTER_SDA_IO;
+    conf.scl_io_num = (gpio_num_t)I2C_MASTER_SCL_IO;
+    conf.sda_pullup_en = GPIO_PULLUP_ENABLE;
+    conf.scl_pullup_en = GPIO_PULLUP_ENABLE;
+    conf.master.clk_speed = I2C_MASTER_FREQ_HZ;
+
+    ESP_ERROR_CHECK(i2c_param_config(I2C_MASTER_NUM, &conf));
+    ESP_ERROR_CHECK(i2c_driver_install(I2C_MASTER_NUM, conf.mode, 0, 0, 0));
 }
 
-// ------------------------------------------------------------
-// LVGL Task (Core 1)
-// ------------------------------------------------------------
-void runLVGLTask(void *arg)
+// -------------------- Legacy I2C Scanner --------------------
+void scanI2CBus(void)
 {
-    const TickType_t xPeriod = pdMS_TO_TICKS(20); // 50 FPS smooth clock
-    TickType_t xLastWakeTime = xTaskGetTickCount();
+    ESP_LOGI("I2C_SCAN", "Scanning I2C bus...");
+    int devices_found = 0;
 
-    for (;;)
-    {
-        // Check if the VCAN data feed is stale (e.g., no heartbeat for 2000ms)
-        bool is_stale = vcan::Receiver::instance().isStale(2000);
+    for (uint8_t addr = 1; addr < 127; addr++) {
+        i2c_cmd_handle_t cmd = i2c_cmd_link_create();
+        i2c_master_start(cmd);
+        i2c_master_write_byte(cmd, (addr << 1) | I2C_MASTER_WRITE, true);
+        i2c_master_stop(cmd);
 
-        main_cluster_update(); // Poll VCAN receiver & compute smoothed values (OUTSIDE lvgl_lock)
+        esp_err_t ret = i2c_master_cmd_begin(I2C_MASTER_NUM, cmd, pdMS_TO_TICKS(50));
+        i2c_cmd_link_delete(cmd);
 
-        // Lock LVGL for thread-safe rendering
-        bsp_display_lock(-1);
+        if (ret == ESP_OK) {
+            ESP_LOGI("I2C_SCAN", "Found device at address: 0x%02X", addr);
+            devices_found++;
+        }
+    }
 
-        // Call the modular UI draw pipeline.
-        gauge_ui_update(is_stale);
-
-        // Render the frame pass
-        lv_timer_handler();
-
-        bsp_display_unlock();
-
-        vTaskDelayUntil(&xLastWakeTime, xPeriod);
+    if (devices_found == 0) {
+        ESP_LOGW("I2C_SCAN", "No I2C devices found!");
     }
 }
 
-// ------------------------------------------------------------
-// app_main (C++ entry point)
-// ------------------------------------------------------------
+// -------------------- ESP-NOW INIT --------------------
+void initEspNow(void)
+{
+    esp_err_t ret = nvs_flash_init();
+    if (ret == ESP_ERR_NVS_NO_FREE_PAGES || ret == ESP_ERR_NVS_NEW_VERSION_FOUND) {
+        ESP_ERROR_CHECK(nvs_flash_erase());
+        ret = nvs_flash_init();
+    }
+    ESP_ERROR_CHECK(ret);
+
+    ESP_ERROR_CHECK(esp_netif_init());
+    ESP_ERROR_CHECK(esp_event_loop_create_default());
+    esp_netif_create_default_wifi_sta();
+
+    wifi_init_config_t cfg = WIFI_INIT_CONFIG_DEFAULT();
+    ESP_ERROR_CHECK(esp_wifi_init(&cfg));
+
+    ESP_ERROR_CHECK(esp_wifi_set_storage(WIFI_STORAGE_RAM));
+    ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_STA));
+    ESP_ERROR_CHECK(esp_wifi_start());
+
+    ESP_ERROR_CHECK(esp_now_init());
+    esp_now_peer_info_t peerInfo = {};
+    uint8_t broadcastAddress[] = {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};
+    memcpy(peerInfo.peer_addr, broadcastAddress, 6);
+    peerInfo.channel = 0;
+    peerInfo.encrypt = false;
+
+    if (esp_now_add_peer(&peerInfo) != ESP_OK) {
+        ESP_LOGE(TAG, "Failed to add ESP-NOW peer");
+    } else {
+        ESP_LOGI(TAG, "ESP-NOW peer added successfully");
+    }
+
+    if (vcan::Sender::instance().init() != ESP_OK) {
+        ESP_LOGW(TAG, "vcan::Sender init failed");
+    }
+}
+
+void configure_log_levels(void)
+{
+    esp_log_level_set("*", ESP_LOG_WARN);
+    esp_log_level_set("GaugeCluster",    ESP_LOG_INFO);
+    esp_log_level_set("DAQ_CACHE",       ESP_LOG_VERBOSE);
+    esp_log_level_set("sender_sched",    ESP_LOG_NONE);
+    esp_log_level_set("mcp960x",         ESP_LOG_NONE);
+    esp_log_level_set("GNSS_TEST",       ESP_LOG_NONE);
+    esp_log_level_set("ADC_TEST",        ESP_LOG_NONE);
+    esp_log_level_set("RTD_TEST",        ESP_LOG_NONE);
+    esp_log_level_set("MAIN_TEST",       ESP_LOG_NONE);
+    esp_log_level_set("MERGED_SYSTEM",   ESP_LOG_NONE);
+    esp_log_level_set("VCAN_RX",         ESP_LOG_VERBOSE);
+    esp_log_level_set("VCAN-SENDER",     ESP_LOG_VERBOSE);
+}
+
+// -------------------- MAIN --------------------
 extern "C" void app_main(void)
 {
-    // Disable messaging / log levels
-    esp_log_level_set("*", ESP_LOG_NONE);
-    esp_log_level_set("updateSpeed", ESP_LOG_NONE);
-    esp_log_level_set("updateUI", ESP_LOG_VERBOSE);
-    esp_log_level_set("P4_UART", ESP_LOG_NONE);
-    esp_log_level_set("VCAN_RX", ESP_LOG_NONE);
-    esp_log_level_set("P4_OTA", ESP_LOG_VERBOSE);
-    esp_log_level_set("P4_MODES", ESP_LOG_VERBOSE);
+    configure_log_levels();
 
-    ESP_LOGI(TAG, "Starting Truck Gauge Cluster");
+    i2c_master_init();
+    scanI2CBus();
+    initEspNow();
+    initInterruptHandlers();
 
-    // ---------------------------------------------------------
-    // 1. Boot handler FIRST (controls EN/IO9 + monitors GPIOs)
-    // ---------------------------------------------------------
-    g_boot.begin(5);
-
-    // ---------------------------------------------------------
-    // 2. Initialize Native VCAN Receiver & Modules
-    // ---------------------------------------------------------
-    vcan::Receiver::instance().init();
-    main_cluster_init();  // Registers PGN callbacks for this gauge module
-
-    // ---------------------------------------------------------
-    // 3. Initialize OTA system (queue + task)
-    // ---------------------------------------------------------
-    p4_ota_init();
-
-    // ---------------------------------------------------------
-    // 4. Start UART RX task (P4 UART pipeline)
-    // ---------------------------------------------------------
-    start_uart_rx_task();
-
-    // Give UART RX task time to start
-    vTaskDelay(pdMS_TO_TICKS(20));
-
-    // ---------------------------------------------------------
-    // 5. Initial PING to C6
-    // ---------------------------------------------------------
-    uart_send_frame(CMD_PING, nullptr, 0);
-
-    // Start in Telemetry mode
-    current_mode.store(p4_mode_t::TELEMETRY, std::memory_order_relaxed);
-
-    // ---------------------------------------------------------
-    // 6. Display + LVGL initialization
-    // ---------------------------------------------------------
-
-#ifdef BSP_LCD_DRAW_BUFF_SIZE
-#undef BSP_LCD_DRAW_BUFF_SIZE
-#endif
-
-#ifdef BSP_LCD_DRAW_BUFF_DOUBLE
-#undef BSP_LCD_DRAW_BUFF_DOUBLE
-#endif
-
-#define LVGL_DRAW_BUF_HEIGHT 200
-#define BSP_LCD_DRAW_BUFF_SIZE (BSP_LCD_H_RES * LVGL_DRAW_BUF_HEIGHT)
-#define BSP_LCD_DRAW_BUFF_DOUBLE 0 
-
-    ESP_LOGI("MAIN", "Initializing display with fast internal SRAM chunks (%d pixels)...", BSP_LCD_DRAW_BUFF_SIZE);
-
-    auto *disp = bsp_display_start();
-
-    if (disp == NULL)
-    {
-        ESP_LOGE("MAIN", "BSP Display initialization failed!");
-        return;
+    if (daq_cache_init() != ESP_OK) {
+        ESP_LOGE(TAG, "Failed to initialize DAQ Cache!");
     }
 
-    ESP_LOGI("MAIN", "Display and graphics engine successfully running!");
+    // Initialize sender scheduler and register PGNs
+    sender_sched_init();
 
-    // Initialize High-Precision Hardware Timer for LVGL Ticks
-    const esp_timer_create_args_t lvgl_tick_timer_args = {
-        .callback = &lvgl_tick_cb,
-        .arg = NULL,
-        .dispatch_method = ESP_TIMER_TASK,
-        .name = "lvgl_tick_timer",
-        .skip_unhandled_events = false
-    };
-    esp_timer_handle_t lvgl_tick_timer = NULL;
-    ESP_ERROR_CHECK(esp_timer_create(&lvgl_tick_timer_args, &lvgl_tick_timer));
-    ESP_ERROR_CHECK(esp_timer_start_periodic(lvgl_tick_timer, 1000)); // Every 1000 us (1 ms)
+    sender_sched_register(PGN_HEARTBEAT, CAN_PRIORITY_HIGH, 1000);  // 1s
+    sender_sched_register(PGN_ENGINE_CORE, CAN_PRIORITY_HIGH, 50);  // 20Hz: needles (was 5Hz -> visible stepping)
+    sender_sched_register(PGN_PRESSURES, CAN_PRIORITY_HIGH, 250);   // 4Hz
+    sender_sched_register(PGN_TEMPS, CAN_PRIORITY_MED, 500);        // 2Hz
+    sender_sched_register(PGN_EXHAUST_DIG, CAN_PRIORITY_MED, 100);  // 10Hz: turn signals / high beam respond quickly
+    sender_sched_register(PGN_CRUISE_ODO, CAN_PRIORITY_LOW, 1000);  // 1s
+    sender_sched_register(PGN_GPS_POS, CAN_PRIORITY_MED, 1000);     // 1s
+    sender_sched_register(PGN_GPS_MOTION, CAN_PRIORITY_MED, 500);   // 2Hz
+    sender_sched_register(PGN_GPS_STATUS, CAN_PRIORITY_LOW, 1000);  // 1s
+    sender_sched_register(PGN_GNSS_TIME, CAN_PRIORITY_HIGH, 1000);  // 1s
 
-    // ---------------------------------------------------------
-    // 7. Dynamic Asset Optimization: Move Background to PSRAM
-    // ---------------------------------------------------------
-    size_t bg_image_bytes = 800 * 800 * 2;
-    ESP_LOGI("MAIN", "Allocating %.2f MB in PSRAM for background...", (float)bg_image_bytes / (1024.0f * 1024.0f));
+    // Loop-timing stats, logged once a second (tag GaugeCluster): how long a
+    // pass takes bounds the real send rate (a PGN can go out at most once per pass).
+    uint32_t loop_passes = 0;
+    int64_t loop_max_us = 0;
+    int64_t loop_window_start_us = esp_timer_get_time();
 
-    uint8_t *psram_bg_buffer = (uint8_t *)heap_caps_malloc(bg_image_bytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-
-    static lv_img_dsc_t optimized_bg_desc;
-
-    if (psram_bg_buffer == NULL)
-    {
-        ESP_LOGE("MAIN", "Failed to allocate PSRAM for background image! Leaving asset in slow Flash.");
-    }
-    else
-    {
-        ESP_LOGI("MAIN", "Copying background data from Flash to PSRAM...");
-        memcpy(psram_bg_buffer, img_main_gauge_bg.data, bg_image_bytes);
-
-        optimized_bg_desc = img_main_gauge_bg;
-        optimized_bg_desc.data = psram_bg_buffer;
-
-        ESP_LOGI("MAIN", "Background asset successfully duplicated to high-speed PSRAM!");
-    }
-
-    // Turn on the backlight now that initialization succeeded
-    bsp_display_backlight_on();
-
-    bsp_display_lock(-1);
-    ui_init();
-    
-    // Apply redirected PSRAM background image descriptor if allocation succeeded
-    if (psram_bg_buffer != NULL && objects.main_gauge_bg != NULL)
-    {
-        lv_img_set_src(objects.main_gauge_bg, &optimized_bg_desc);
-    }
-    
-    ui_tick();
-    bsp_display_unlock();
-
-    // ---------------------------------------------------------
-    // 8. LVGL render task (Core 1)
-    // ---------------------------------------------------------
-    xTaskCreatePinnedToCore(
-        runLVGLTask,
-        "runLVGLTask",
-        12288,
-        nullptr,
-        10,
-        nullptr,
-        1 // Core 1
-    );
-
-    // ---------------------------------------------------------
-    // 9. Idle loop
-    // ---------------------------------------------------------
     while (true)
     {
-        vTaskDelay(pdMS_TO_TICKS(1000));
+        const int64_t pass_start_us = esp_timer_get_time();
+
+        // 1. Sample hardware off-mutex and update cache snapshot
+        daq_cache_update();
+
+        // 2. Tick scheduler (sole owner of vCAN frame packing and transmission)
+        sender_sched_tick();
+
+        const int64_t pass_end_us = esp_timer_get_time();
+        if (pass_end_us - pass_start_us > loop_max_us)
+            loop_max_us = pass_end_us - pass_start_us;
+        loop_passes++;
+        if (pass_end_us - loop_window_start_us >= 1000000)
+        {
+            ESP_LOGI(TAG, "loop: %lu passes/s, max work %lld ms (+10 ms delay each)",
+                     (unsigned long)loop_passes, (long long)(loop_max_us / 1000));
+            loop_passes = 0;
+            loop_max_us = 0;
+            loop_window_start_us = pass_end_us;
+        }
+
+        // 3. Yield to FreeRTOS (~10ms cadence)
+        vTaskDelay(pdMS_TO_TICKS(10));
     }
 }

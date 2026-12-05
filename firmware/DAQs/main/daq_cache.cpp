@@ -263,6 +263,59 @@ static inline int32_t scale_sine_float(float rad, float min_val, float max_val)
     return static_cast<int32_t>(min_val + (norm * (max_val - min_val)));
 }
 
+// ---------------------------------------------------------------------------
+// Simulated drive cycle for RPM / speed / gear (time-based, so it does not
+// depend on how fast the DAQ loop runs). Repeats every ~37 s:
+//   0.0 - 0.7 s   rev blip in neutral: 700 (idle) -> 5000 rpm (tach fast-rise test)
+//   0.7 - 1.7 s   blip falls back to idle
+//   1.7 - 3.2 s   idle
+//   3.2 - 23.7 s  launch + upshifts 1..5: rpm 1200 -> 4800 per gear, drops to
+//                 ~3360 on each shift (tach fast-drop test); speed follows rpm
+//                 through the gear ratios, ~110 mph in 5th, 0-60 in ~10 s
+//   23.7 - 35.7 s coast down in 5th to a stop; rpm follows speed to idle
+//   35.7 - 37.0 s idle
+// ---------------------------------------------------------------------------
+static void sim_drive_cycle(float t, float *rpm, float *mph, int *gear)
+{
+    static const float RATIO[5]    = {1.0f, 0.7f, 0.49f, 0.343f, 0.2401f}; // relative gear ratios
+    static const float GEAR_DUR[5] = {2.5f, 3.0f, 4.0f, 5.0f, 6.0f};      // s per gear
+    const float K = 0.0055f;   // mph per (rpm / ratio): 4800 rpm in 5th ~= 110 mph
+    const float IDLE = 700.0f, SHIFT_RPM = 4800.0f, LAUNCH_RPM = 1200.0f; // engine always running: tach never below idle
+
+    *gear = 0;
+    *mph = 0.0f;
+
+    if (t < 0.7f) { *rpm = IDLE + (5000.0f - IDLE) * (t / 0.7f); return; }
+    if (t < 1.7f) { *rpm = 5000.0f - (5000.0f - IDLE) * ((t - 0.7f) / 1.0f); return; }
+    if (t < 3.2f) { *rpm = IDLE; return; }
+
+    float tg = t - 3.2f;
+    for (int g = 0; g < 5; ++g)
+    {
+        if (tg < GEAR_DUR[g])
+        {
+            float start = (g == 0) ? LAUNCH_RPM : SHIFT_RPM * RATIO[g] / RATIO[g - 1];
+            *rpm = start + (SHIFT_RPM - start) * (tg / GEAR_DUR[g]);
+            *mph = *rpm * K / RATIO[g];
+            *gear = g + 1;
+            return;
+        }
+        tg -= GEAR_DUR[g];
+    }
+
+    const float COAST_DUR = 12.0f;
+    if (tg < COAST_DUR)
+    {
+        float top = SHIFT_RPM * K / RATIO[4];
+        *mph = top * (1.0f - tg / COAST_DUR);
+        float r = *mph / K * RATIO[4];
+        *rpm = (r > IDLE) ? r : IDLE;   // clutch in below idle speed
+        *gear = (r > IDLE) ? 5 : 0;
+        return;
+    }
+    *rpm = IDLE;
+}
+
 static void inject_debug_simulation(daq_cache_t *cache)
 {
     if (!DEBUG_SIMULATION_MODE || !cache)
@@ -278,9 +331,15 @@ static void inject_debug_simulation(daq_cache_t *cache)
     float rad_off1 = std::fmod(rad_main + 1.57079632f, 2.0f * 3.14159265f);
     float rad_off2 = std::fmod(rad_main + 3.14159265f, 2.0f * 3.14159265f);
 
-    cache->rpm = static_cast<uint16_t>(scale_sine_float(rad_main, 800.0f, 5000.0f));
-    cache->speed = static_cast<uint16_t>(scale_sine_float(rad_main, 0.0f, 140.0f));
-    cache->gearPosition = static_cast<uint8_t>(1 + (cache->speed / 25));
+    {
+        const float t = std::fmod(static_cast<float>(esp_timer_get_time()) / 1e6f, 37.0f);
+        float sim_rpm, sim_mph;
+        int sim_gear;
+        sim_drive_cycle(t, &sim_rpm, &sim_mph, &sim_gear);
+        cache->rpm = static_cast<uint16_t>(sim_rpm + 0.5f);
+        cache->speed = static_cast<uint16_t>(sim_mph + 0.5f);
+        cache->gearPosition = static_cast<uint8_t>(sim_gear);
+    }
     cache->odometerTenths += (cache->speed > 10) ? 1 : 0;
 
     cache->oilPressure = scale_sine_float(rad_main, 10.0f, 90.0f) * INT_SCALING;
