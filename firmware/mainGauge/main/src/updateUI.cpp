@@ -3,6 +3,7 @@
 #include "vcan_receiver.h"
 #include "digitalPins.h"
 #include "esp_log.h"
+#include "esp_timer.h"
 #include "lvgl.h"
 #include "ui.h"
 #include <cstddef>
@@ -21,7 +22,19 @@ static float previous_smooth_speed = 0.0f;
 static float current_smooth_rpm    = 0.0f;
 static float previous_smooth_rpm   = 0.0f;
 
-#define LERP_FACTOR 0.15f
+// Time-based exponential smoothing (frame-rate independent).
+// Time constant = how long the needle takes to cover ~63% of a jump.
+// The tach is kept tight on purpose: it should feel instant, the smoothing
+// only hides the steps between ~15-20 Hz data updates. The speedo can be calmer.
+static constexpr float TACH_TAU_S  = 0.05f;
+static constexpr float SPEED_TAU_S = 0.15f;
+static int64_t s_last_update_us = 0;
+
+static inline float smooth_toward(float current, float target, float dt_s, float tau_s)
+{
+    const float alpha = 1.0f - expf(-dt_s / tau_s);
+    return current + (target - current) * alpha;
+}
 
 // Intermediate values computed in update step, consumed in draw step
 static int32_t  s_target_speed    = 0;
@@ -193,16 +206,17 @@ void main_cluster_update(void)
         }
     }
 
-    // 4. Compute speed LERP while preserving previous smoothed value
-    previous_smooth_speed = current_smooth_speed;
-    int32_t speed_scaled = s_target_speed * 10;
-    current_smooth_speed += (speed_scaled - current_smooth_speed) * LERP_FACTOR;
+    // 4/5. Smooth speed and tach toward their targets based on real elapsed time
+    const int64_t now_us = esp_timer_get_time();
+    float dt_s = (s_last_update_us == 0) ? 0.0f : (now_us - s_last_update_us) / 1e6f;
+    s_last_update_us = now_us;
+    if (dt_s > 0.25f) dt_s = 0.25f; // after a stall, don't overshoot the math
 
-    // 5. Compute tach LERP while preserving previous smoothed value
+    previous_smooth_speed = current_smooth_speed;
+    current_smooth_speed = smooth_toward(current_smooth_speed, s_target_speed * 10.0f, dt_s, SPEED_TAU_S);
+
     previous_smooth_rpm = current_smooth_rpm;
-    int32_t tach_scaled = s_target_rpm / 20;
-    float alpha = 0.15f;
-    current_smooth_rpm = alpha * tach_scaled + (1.0f - alpha) * current_smooth_rpm;
+    current_smooth_rpm = smooth_toward(current_smooth_rpm, s_target_rpm / 20.0f, dt_s, TACH_TAU_S);
 }
 
 // -----------------------------------------------------------------------------

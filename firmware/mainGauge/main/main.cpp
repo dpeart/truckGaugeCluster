@@ -47,11 +47,94 @@ static constexpr int      LVGL_CORE             = 1;  // LVGL owns core 1; comms
 static constexpr int      LVGL_TASK_PRIORITY    = 5;
 static constexpr uint32_t LVGL_TICK_PERIOD_MS   = 2;
 static constexpr uint32_t LVGL_DRAW_BUF_LINES   = 40; // 800 x 40 x 2 B = 64 KB per buffer; only ~250 KB internal DMA RAM is free (64 lines failed)
-static constexpr uint32_t GAUGE_UPDATE_PERIOD_MS = 20; // 50 Hz; LERP_FACTOR in updateUI.cpp is tuned for this
+static constexpr uint32_t GAUGE_UPDATE_PERIOD_MS = 10; // faster than the 15 ms refresh, so every frame shows fresh needle values (smoothing is time-based)
+
+// ------------------------------------------------------------
+// TEMPORARY timing diagnostics (set GAUGE_DIAG 0 to remove).
+// Once a second, logs on tag "DIAG":
+//   fr      frames rendered        rmax/ravg  render time per frame (ms)
+//   pxmax   largest frame (px)     tgap       longest gap between gauge-timer runs (ms)
+//   msgs    ENGINE_CORE msgs seen  mgap       longest gap between their arrivals (ms)
+//   vgap    longest time the speed/RPM value went unchanged while sweeping (ms)
+// ------------------------------------------------------------
+#define GAUGE_DIAG 0
+#if GAUGE_DIAG
+#include "esp_timer.h"
+#include "vcan_protocol.h"
+static struct
+{
+    uint32_t frames, render_max_ms, render_sum_ms, px_max;
+    int64_t last_tick_us, tick_gap_max_us;
+    uint32_t msgs, prev_seen_ms, msg_gap_max_ms;
+    uint32_t last_val_change_ms, val_gap_max_ms;
+    uint16_t prev_rpm;
+    int16_t prev_speed;
+    int64_t window_start_us;
+} s_diag;
+
+static void diag_monitor_cb(lv_disp_drv_t *, uint32_t time_ms, uint32_t px)
+{
+    s_diag.frames++;
+    s_diag.render_sum_ms += time_ms;
+    if (time_ms > s_diag.render_max_ms) s_diag.render_max_ms = time_ms;
+    if (px > s_diag.px_max) s_diag.px_max = px;
+}
+
+static void diag_on_gauge_tick()
+{
+    const int64_t now_us = esp_timer_get_time();
+    if (s_diag.last_tick_us && now_us - s_diag.last_tick_us > s_diag.tick_gap_max_us)
+        s_diag.tick_gap_max_us = now_us - s_diag.last_tick_us;
+    s_diag.last_tick_us = now_us;
+
+    uint8_t buf[64];
+    uint8_t len = 0;
+    uint32_t seen_ms = 0;
+    if (vcan::Receiver::instance().getLastPayload(PGN_ENGINE_CORE, buf, &len, &seen_ms) == ESP_OK &&
+        seen_ms != s_diag.prev_seen_ms)
+    {
+        if (s_diag.prev_seen_ms && seen_ms - s_diag.prev_seen_ms > s_diag.msg_gap_max_ms)
+            s_diag.msg_gap_max_ms = seen_ms - s_diag.prev_seen_ms;
+        s_diag.prev_seen_ms = seen_ms;
+        s_diag.msgs++;
+
+        if (len >= 4) // rpm + speed
+        {
+            const auto *m = reinterpret_cast<const pgn_engine_core_t *>(buf);
+            if (m->rpm != s_diag.prev_rpm || m->speed != s_diag.prev_speed)
+            {
+                if (s_diag.last_val_change_ms && seen_ms - s_diag.last_val_change_ms > s_diag.val_gap_max_ms)
+                    s_diag.val_gap_max_ms = seen_ms - s_diag.last_val_change_ms;
+                s_diag.last_val_change_ms = seen_ms;
+                s_diag.prev_rpm = m->rpm;
+                s_diag.prev_speed = m->speed;
+            }
+        }
+    }
+
+    if (now_us - s_diag.window_start_us >= 1000000)
+    {
+        ESP_LOGI("DIAG", "t=%lds fr=%lu rmax=%lu ravg=%lu pxmax=%lu tgap=%lld msgs=%lu mgap=%lu vgap=%lu",
+                 (long)(now_us / 1000000), (unsigned long)s_diag.frames,
+                 (unsigned long)s_diag.render_max_ms,
+                 (unsigned long)(s_diag.frames ? s_diag.render_sum_ms / s_diag.frames : 0),
+                 (unsigned long)s_diag.px_max, (long long)(s_diag.tick_gap_max_us / 1000),
+                 (unsigned long)s_diag.msgs, (unsigned long)s_diag.msg_gap_max_ms,
+                 (unsigned long)s_diag.val_gap_max_ms);
+        s_diag.frames = s_diag.render_max_ms = s_diag.render_sum_ms = s_diag.px_max = 0;
+        s_diag.tick_gap_max_us = 0;
+        s_diag.msgs = s_diag.msg_gap_max_ms = s_diag.val_gap_max_ms = 0;
+        s_diag.window_start_us = now_us;
+    }
+}
+#endif
 
 // Runs inside the LVGL task (lv_timer_handler), so the LVGL lock is already held.
 static void gauge_update_timer_cb(lv_timer_t *)
 {
+#if GAUGE_DIAG
+    diag_on_gauge_tick();
+#endif
     main_cluster_update(); // poll VCAN cache, compute smoothed values
     gauge_ui_update(vcan::Receiver::instance().isStale(2000));
 }
@@ -183,6 +266,10 @@ extern "C" void app_main(void)
     ui_init();
     ui_tick();
     lv_timer_create(gauge_update_timer_cb, GAUGE_UPDATE_PERIOD_MS, nullptr);
+#if GAUGE_DIAG
+    disp->driver->monitor_cb = diag_monitor_cb;
+    esp_log_level_set("DIAG", ESP_LOG_INFO);
+#endif
     bsp_display_unlock();
 
     // app_main returns; its task is deleted and its stack freed.
