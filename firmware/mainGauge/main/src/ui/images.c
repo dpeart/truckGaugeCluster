@@ -5,6 +5,6 @@ const ext_img_desc_t images[6] = {
     { "Right", &img_right },
     { "Left", &img_left },
     { "HighBeam", &img_high_beam },
-    { "mainGaugeBG", &img_main_gauge_bg },
     { "centerGlowRing", &img_center_glow_ring },
+    { "mainGaugeBG", &img_main_gauge_bg },
 };
