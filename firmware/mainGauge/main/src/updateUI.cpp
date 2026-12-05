@@ -1,7 +1,7 @@
 #include "updateUI.h"
 #include "vcan_protocol.h"
+#include "vcan_codec.h"
 #include "vcan_receiver.h"
-#include "digitalPins.h"
 #include "esp_log.h"
 #include "esp_timer.h"
 #include "lvgl.h"
@@ -13,7 +13,7 @@
 static const char *TAG = "updateUI";
 
 // Cached latest speed for external getter
-static int32_t s_cached_speed_mph = 0;
+static float s_cached_speed_mph = 0.0f;
 
 // Smoothing & cached state variables
 static float current_smooth_speed  = 0.0f;
@@ -36,19 +36,24 @@ static inline float smooth_toward(float current, float target, float dt_s, float
     return current + (target - current) * alpha;
 }
 
-// Intermediate values computed in update step, consumed in draw step
-static int32_t  s_target_speed    = 0;
-static int32_t  s_target_rpm      = 0;
-static uint16_t s_digital_pins    = 0;
-static uint32_t s_odometer_tenths = 0;
+// Latest values from vCAN, computed in the update step, drawn in the draw step.
+// A signal that is "not available" keeps its last value, so needles hold
+// rather than drop to zero when one message goes missing.
+static float    s_target_speed_mph = 0.0f;
+static float    s_target_rpm       = 0.0f;
+static uint32_t s_odometer_tenths  = 0;
+
+// Indicator lamps currently lit (bit per lamp below).
+enum : uint8_t { LAMP_LEFT = 1 << 0, LAMP_RIGHT = 1 << 1, LAMP_HIGH_BEAM = 1 << 2 };
+static uint8_t s_lamps = 0;
 
 // Track previous states locally to avoid redundant LVGL calls
-static uint16_t last_processed_digital_pins = 0x0000;
-static uint32_t last_processed_odometer     = 0xFFFFFFFF;
+static uint8_t  last_processed_lamps    = 0;
+static uint32_t last_processed_odometer = 0xFFFFFFFF;
 
 float get_current_speed_mph(void)
 {
-    return static_cast<float>(s_cached_speed_mph);
+    return s_cached_speed_mph;
 }
 
 void main_cluster_init(void)
@@ -104,25 +109,17 @@ static void process_odometer(uint32_t mileage_tenths)
     }
 }
 
-static void process_indicators(uint16_t current_pins)
+static void process_indicators(uint8_t lamps)
 {
-    if (current_pins == last_processed_digital_pins)
+    const uint8_t changed = lamps ^ last_processed_lamps;
+    if (!changed)
         return;
 
-    if ((current_pins & IND_LEFT) != (last_processed_digital_pins & IND_LEFT))
-    {
-        update_left_turn(current_pins & IND_LEFT);
-    }
-    if ((current_pins & IND_RIGHT) != (last_processed_digital_pins & IND_RIGHT))
-    {
-        update_right_turn(current_pins & IND_RIGHT);
-    }
-    if ((current_pins & IND_HIGHBEAM) != (last_processed_digital_pins & IND_HIGHBEAM))
-    {
-        update_high_beam(current_pins & IND_HIGHBEAM);
-    }
+    if (changed & LAMP_LEFT)      update_left_turn(lamps & LAMP_LEFT);
+    if (changed & LAMP_RIGHT)     update_right_turn(lamps & LAMP_RIGHT);
+    if (changed & LAMP_HIGH_BEAM) update_high_beam(lamps & LAMP_HIGH_BEAM);
 
-    last_processed_digital_pins = current_pins;
+    last_processed_lamps = lamps;
 }
 
 static void update_speed_ui(int32_t display_val, int32_t prev_display_val)
@@ -135,10 +132,10 @@ static void update_speed_ui(int32_t display_val, int32_t prev_display_val)
     }
 }
 
-static void update_speed_digital_ui(int32_t target_speed)
+static void update_speed_digital_ui(float target_speed_mph)
 {
     static char speed_str[8];
-    snprintf(speed_str, sizeof(speed_str), "%ld", (long)target_speed);
+    snprintf(speed_str, sizeof(speed_str), "%ld", lrintf(target_speed_mph));
 
     static char last_speed_str[8] = "";
     if (strcmp(speed_str, last_speed_str) != 0)
@@ -167,43 +164,34 @@ static void update_tach_ui(int32_t display_val, int32_t prev_display_val)
 void main_cluster_update(void)
 {
     auto& receiver = vcan::Receiver::instance();
-    uint8_t buf[256];
-    uint8_t len = 0;
-    uint32_t last_seen_ms = 0;
 
-    // 1. Engine Core (RPM & Speed)
-    if (receiver.getLastPayload(PGN_ENGINE_CORE, buf, &len, &last_seen_ms) == ESP_OK)
+    // 1. Needles: engine and road speed
+    vcan_pt_drive_t drive;
+    if (receiver.read(PGN_PT_DRIVE, drive))
     {
-        constexpr size_t min_len = offsetof(pgn_engine_core_t, speed) + sizeof(pgn_engine_core_t::speed);
-        if (len >= min_len)
-        {
-            const auto *msg = reinterpret_cast<const pgn_engine_core_t *>(buf);
-            s_target_rpm = static_cast<int32_t>(msg->rpm);
-            s_target_speed = static_cast<int32_t>(msg->speed);
-            s_cached_speed_mph = s_target_speed;
-        }
+        const float rpm = vcan_dec_rpm(drive.engine_rpm);
+        const float mph = vcan_dec_speed_mph(drive.road_speed);
+        if (!std::isnan(rpm)) s_target_rpm = rpm;
+        if (!std::isnan(mph)) s_target_speed_mph = s_cached_speed_mph = mph;
     }
 
-    // 2. Indicators (Digital Pins)
-    if (receiver.getLastPayload(PGN_EXHAUST_DIG, buf, &len, &last_seen_ms) == ESP_OK)
+    // 2. Indicator lamps. "Not available" (digital card missing) shows as off.
+    vcan_body_signals_t sig;
+    if (receiver.read(PGN_BODY_SIGNALS, sig))
     {
-        constexpr size_t min_len = offsetof(pgn_exhaust_dig_t, digital_pins) + sizeof(pgn_exhaust_dig_t::digital_pins);
-        if (len >= min_len)
-        {
-            const auto *msg = reinterpret_cast<const pgn_exhaust_dig_t *>(buf);
-            s_digital_pins = msg->digital_pins;
-        }
+        uint8_t lamps = 0;
+        if (vcan_state_is_on(sig.states, VCAN_SIG_LEFT_TURN))  lamps |= LAMP_LEFT;
+        if (vcan_state_is_on(sig.states, VCAN_SIG_RIGHT_TURN)) lamps |= LAMP_RIGHT;
+        if (vcan_state_is_on(sig.states, VCAN_SIG_HIGH_BEAM))  lamps |= LAMP_HIGH_BEAM;
+        s_lamps = lamps;
     }
 
-    // 3. Odometer
-    if (receiver.getLastPayload(PGN_CRUISE_ODO, buf, &len, &last_seen_ms) == ESP_OK)
+    // 3. Odometer, displayed in tenths of a mile
+    vcan_body_distance_t dist;
+    if (receiver.read(PGN_BODY_DISTANCE, dist))
     {
-        constexpr size_t min_len = offsetof(pgn_cruise_odo_t, odometer_tenths) + sizeof(pgn_cruise_odo_t::odometer_tenths);
-        if (len >= min_len)
-        {
-            const auto *msg = reinterpret_cast<const pgn_cruise_odo_t *>(buf);
-            s_odometer_tenths = msg->odometer_tenths;
-        }
+        const double miles = vcan_dec_dist_mi(dist.odometer);
+        if (!std::isnan(miles)) s_odometer_tenths = static_cast<uint32_t>(llround(miles * 10.0));
     }
 
     // 4/5. Smooth speed and tach toward their targets based on real elapsed time
@@ -213,7 +201,7 @@ void main_cluster_update(void)
     if (dt_s > 0.25f) dt_s = 0.25f; // after a stall, don't overshoot the math
 
     previous_smooth_speed = current_smooth_speed;
-    current_smooth_speed = smooth_toward(current_smooth_speed, s_target_speed * 10.0f, dt_s, SPEED_TAU_S);
+    current_smooth_speed = smooth_toward(current_smooth_speed, s_target_speed_mph * 10.0f, dt_s, SPEED_TAU_S);
 
     previous_smooth_rpm = current_smooth_rpm;
     current_smooth_rpm = smooth_toward(current_smooth_rpm, s_target_rpm / 20.0f, dt_s, TACH_TAU_S);
@@ -232,10 +220,10 @@ void gauge_ui_update(bool is_stale)
     int32_t tach_display_val       = (int32_t)(current_smooth_rpm + 0.5f);
     int32_t prev_tach_display_val  = (int32_t)(previous_smooth_rpm + 0.5f);
 
-    process_indicators(s_digital_pins);
+    process_indicators(s_lamps);
     process_odometer(s_odometer_tenths);
 
     update_speed_ui(speed_display_val, prev_speed_display_val);
-    update_speed_digital_ui(s_target_speed);
+    update_speed_digital_ui(s_target_speed_mph);
     update_tach_ui(tach_display_val, prev_tach_display_val);
 }

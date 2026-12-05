@@ -6,8 +6,9 @@
 extern "C" {
 #endif
 
-// Dim the backlight while the headlights are on.
-void process_indicators(uint16_t current_pins);
+// Dim the backlight while the headlights are on, so the gauges aren't
+// glaring at night. Called every loop; acts only when the state changes.
+void process_indicators(bool headlights_on);
 
 
 #ifdef __cplusplus

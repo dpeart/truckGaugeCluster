@@ -1,6 +1,7 @@
 #include "small_gauge.h"
 #include "vcan_protocol.h"
 #include "vcan_receiver.h"
+#include "vcan_codec.h"
 #include "updateUI.h"
 
 #include "esp_log.h"
@@ -16,10 +17,13 @@ static float s_fuel_lerp = 0.0f;
 
 static constexpr float LERP_ALPHA = 0.15f;
 
-static inline float lerp_f(float a, float b, float t)
+// Eases the displayed value toward a new reading. A reading that is "not
+// available" (NAN) is skipped, so the needle holds instead of jumping.
+static inline void ease_toward(float &shown, float reading, float alpha)
 {
-    return a + (b - a) * t;
+    if (!std::isnan(reading)) shown += (reading - shown) * alpha;
 }
+
 
 extern "C" void small_gauge_init(void)
 {
@@ -41,56 +45,27 @@ extern "C" void small_gauge_deinit(void)
 extern "C" void small_gauge_update(void)
 {
     auto &receiver = vcan::Receiver::instance();
-    uint8_t buf[256];
-    uint8_t len = 0;
-    uint32_t last_seen_ms = 0;
 
-    // 1. Coolant Temp (PGN_ENGINE_CORE)
-    if (receiver.getLastPayload(PGN_ENGINE_CORE, buf, &len, &last_seen_ms) == ESP_OK)
-    {
-        constexpr size_t min_len = offsetof(pgn_engine_core_t, coolant_temp) + sizeof(pgn_engine_core_t::coolant_temp);
-        if (len >= min_len)
-        {
-            const auto *msg = reinterpret_cast<const pgn_engine_core_t *>(buf);
-            s_coolant_lerp = lerp_f(s_coolant_lerp, static_cast<float>(msg->coolant_temp), LERP_ALPHA);
-        }
-    }
+    vcan_pt_temps_t temps;
+    if (receiver.read(PGN_PT_TEMPS, temps))
+        ease_toward(s_coolant_lerp, vcan_dec_temp_f(temps.coolant), LERP_ALPHA);
 
-    // 2. Oil Pressure (PGN_PRESSURES)
-    if (receiver.getLastPayload(PGN_PRESSURES, buf, &len, &last_seen_ms) == ESP_OK)
-    {
-        constexpr size_t min_len = offsetof(pgn_pressures_t, oil_pressure) + sizeof(pgn_pressures_t::oil_pressure);
-        if (len >= min_len)
-        {
-            const auto *msg = reinterpret_cast<const pgn_pressures_t *>(buf);
-            s_oil_lerp = lerp_f(s_oil_lerp, static_cast<float>(msg->oil_pressure), LERP_ALPHA);
-        }
-    }
+    vcan_pt_pressures_t press;
+    if (receiver.read(PGN_PT_PRESSURES, press))
+        ease_toward(s_oil_lerp, vcan_dec_psi(press.oil), LERP_ALPHA);
 
-    // 3. Fuel Level (PGN_EXHAUST_DIG)
-    if (receiver.getLastPayload(PGN_EXHAUST_DIG, buf, &len, &last_seen_ms) == ESP_OK)
-    {
-        constexpr size_t min_len = offsetof(pgn_exhaust_dig_t, fuel_level) + sizeof(pgn_exhaust_dig_t::fuel_level);
-        if (len >= min_len)
-        {
-            const auto *msg = reinterpret_cast<const pgn_exhaust_dig_t *>(buf);
-            s_fuel_lerp = lerp_f(s_fuel_lerp, static_cast<float>(msg->fuel_level), LERP_ALPHA);
-        }
-    }
+    vcan_elec_levels_t levels;
+    if (receiver.read(PGN_ELEC_LEVELS, levels))
+        ease_toward(s_fuel_lerp, vcan_dec_pct(levels.fuel_level), LERP_ALPHA);
 }
 
 /**
- * @brief Step 2: Apply smoothed values directly to LVGL widgets.
+ * @brief Step 2: Apply smoothed values (°F, psi, %) to the LVGL widgets.
  * @note Call this INSIDE the lvgl_lock() window.
  */
 extern "C" void small_gauge_draw(void)
 {
-    if (std::isnan(s_coolant_lerp) || std::isnan(s_oil_lerp) || std::isnan(s_fuel_lerp))
-    {
-        return;
-    }
-
-    update_coolant_meter(static_cast<int32_t>(s_coolant_lerp));
-    update_oil_pressure_meter(static_cast<int32_t>(s_oil_lerp));
-    update_fuel_arc(static_cast<int32_t>(s_fuel_lerp));
+    update_coolant_meter(s_coolant_lerp);
+    update_oil_pressure_meter(s_oil_lerp);
+    update_fuel_arc(s_fuel_lerp);
 }

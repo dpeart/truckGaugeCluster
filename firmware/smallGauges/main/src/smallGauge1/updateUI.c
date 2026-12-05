@@ -9,24 +9,23 @@ static int32_t cached_coolant = -999;
 static int32_t cached_oil = -999;
 static int32_t cached_fuel = -999;
 
-void update_coolant_meter(int32_t new_val)
+void update_coolant_meter(float temp_f)
 {
-    if (objects.coolant_temp == NULL) return;
+    if (objects.coolant_temp == NULL || isnan(temp_f)) return;
 
-    if (abs(new_val - cached_coolant) > UPDATE_THRESHOLD)
+    int32_t display_val = lroundf(temp_f);
+    if (display_val != cached_coolant)
     {
-        int32_t display_val = new_val / INT_SCALING; // e.g., 7243 / 100 = 72°F
         lv_meter_set_indicator_value(objects.coolant_temp, screen_main_state.coolant_temp, display_val);
-        cached_coolant = new_val;
+        cached_coolant = display_val;
     }
 }
 
-void update_oil_pressure_meter(int32_t new_val)
+void update_oil_pressure_meter(float psi)
 {
-    if (objects.oil_pressure == NULL) return;
+    if (objects.oil_pressure == NULL || isnan(psi)) return;
 
-    int32_t display_val = (new_val + 50) / 100; // e.g., 4500 -> 45 PSI
-
+    int32_t display_val = lroundf(psi);
     if (abs(display_val - cached_oil) > UPDATE_THRESHOLD)
     {
         lv_meter_set_indicator_value(objects.oil_pressure, screen_main_state.oil_pressure, display_val);
@@ -34,12 +33,11 @@ void update_oil_pressure_meter(int32_t new_val)
     }
 }
 
-void update_fuel_arc(int32_t new_val)
+void update_fuel_arc(float pct)
 {
-    if (objects.fuel_level == NULL) return;
+    if (objects.fuel_level == NULL || isnan(pct)) return;
 
-    int32_t display_val = (new_val + 50) / 100; // e.g., 0-10000 -> 0-100 %
-
+    int32_t display_val = lroundf(pct);
     if (abs(display_val - cached_fuel) > UPDATE_THRESHOLD)
     {
         lv_arc_set_value(objects.fuel_level, display_val);

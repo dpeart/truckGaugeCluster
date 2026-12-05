@@ -142,16 +142,22 @@ extern "C" void app_main(void)
     // Initialize sender scheduler and register PGNs
     sender_sched_init();
 
-    sender_sched_register(PGN_HEARTBEAT, CAN_PRIORITY_HIGH, 1000);  // 1s
-    sender_sched_register(PGN_ENGINE_CORE, CAN_PRIORITY_HIGH, 50);  // 20Hz: needles (was 5Hz -> visible stepping)
-    sender_sched_register(PGN_PRESSURES, CAN_PRIORITY_HIGH, 250);   // 4Hz
-    sender_sched_register(PGN_TEMPS, CAN_PRIORITY_MED, 500);        // 2Hz
-    sender_sched_register(PGN_EXHAUST_DIG, CAN_PRIORITY_MED, 100);  // 10Hz: turn signals / high beam respond quickly
-    sender_sched_register(PGN_CRUISE_ODO, CAN_PRIORITY_LOW, 1000);  // 1s
-    sender_sched_register(PGN_GPS_POS, CAN_PRIORITY_MED, 1000);     // 1s
-    sender_sched_register(PGN_GPS_MOTION, CAN_PRIORITY_MED, 500);   // 2Hz
-    sender_sched_register(PGN_GPS_STATUS, CAN_PRIORITY_LOW, 1000);  // 1s
-    sender_sched_register(PGN_GNSS_TIME, CAN_PRIORITY_HIGH, 1000);  // 1s
+    // Send rate per message: fast enough for what each display needs, no
+    // faster. Needles need 20 Hz to look smooth, lamps 10 Hz to feel instant;
+    // temperatures and levels change slowly.
+    sender_sched_register(PGN_SYS_HEARTBEAT, VCAN_PRIO_NORMAL, 1000);  // 1 Hz
+    sender_sched_register(PGN_PT_DRIVE,      VCAN_PRIO_FAST,   50);    // 20 Hz: rpm/speed needles
+    sender_sched_register(PGN_BODY_SIGNALS,  VCAN_PRIO_FAST,   100);   // 10 Hz: turn signals, beams
+    sender_sched_register(PGN_PT_PRESSURES,  VCAN_PRIO_NORMAL, 250);   // 4 Hz
+    sender_sched_register(PGN_PT_TEMPS,      VCAN_PRIO_NORMAL, 500);   // 2 Hz
+    sender_sched_register(PGN_ELEC_LEVELS,   VCAN_PRIO_NORMAL, 500);   // 2 Hz
+    sender_sched_register(PGN_NAV_MOTION,    VCAN_PRIO_NORMAL, 500);   // 2 Hz
+    sender_sched_register(PGN_PT_CRUISE,     VCAN_PRIO_NORMAL, 1000);  // 1 Hz
+    sender_sched_register(PGN_BODY_DISTANCE, VCAN_PRIO_NORMAL, 1000);  // 1 Hz
+    sender_sched_register(PGN_ENV_AIR,       VCAN_PRIO_NORMAL, 1000);  // 1 Hz
+    sender_sched_register(PGN_NAV_POSITION,  VCAN_PRIO_NORMAL, 1000);  // 1 Hz
+    sender_sched_register(PGN_NAV_STATUS,    VCAN_PRIO_NORMAL, 1000);  // 1 Hz
+    sender_sched_register(PGN_NAV_TIME,      VCAN_PRIO_NORMAL, 1000);  // 1 Hz
 
     // Loop-timing stats, logged once a second (tag GaugeCluster): how long a
     // pass takes bounds the real send rate (a PGN can go out at most once per pass).

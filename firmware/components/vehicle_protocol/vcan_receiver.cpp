@@ -43,7 +43,7 @@ esp_err_t Receiver::init() {
 
     subscriptions_.reserve(16);
     tracked_pgns_.reserve(16);
-    last_heartbeat_seq_ = 0xFF;
+    sender_version_ = 0;
     rx_seen_ = false;
     last_rx_ms_ = 0;
     initialized_ = true;
@@ -63,6 +63,9 @@ void Receiver::workerTask() {
     while (true) {
         if (xQueueReceive(q, &ev, portMAX_DELAY) == pdTRUE) {
             updateTracked(ev.pgn, ev.data.data(), ev.len);
+            if (ev.pgn == PGN_SYS_HEARTBEAT) {
+                checkHeartbeat(ev.data.data(), ev.len);
+            }
 
             std::vector<PgnCallback> cbs_to_invoke;
             {
@@ -124,6 +127,13 @@ esp_err_t Receiver::processFrame(const uint8_t *buf, size_t buf_len) {
 esp_err_t Receiver::dispatch(uint32_t pgn, const uint8_t *payload, uint8_t payload_len) {
     if (!event_queue_) return ESP_ERR_INVALID_STATE;
 
+    // Every vCAN message is exactly 8 bytes (J1939). Anything else is from an
+    // older protocol or corrupt, and storing it would mislead read<T>().
+    if (payload_len != VCAN_PAYLOAD_LEN) {
+        ESP_LOGD(TAG, "Dropped PGN 0x%04X: %u bytes", (unsigned)pgn, payload_len);
+        return ESP_ERR_INVALID_SIZE;
+    }
+
     Event ev{};
     ev.pgn = static_cast<uint16_t>(pgn);
     ev.len = payload_len;
@@ -160,6 +170,26 @@ esp_err_t Receiver::getLastPayload(uint16_t pgn, uint8_t *out_buf, uint8_t *out_
     return ESP_ERR_NOT_FOUND;
 }
 
+void Receiver::checkHeartbeat(const uint8_t *payload, uint8_t len) {
+    if (len != sizeof(vcan_sys_heartbeat_t)) return;
+    vcan_sys_heartbeat_t hb;
+    memcpy(&hb, payload, sizeof(hb));
+
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (hb.protocol_version != sender_version_) {
+        if (hb.protocol_version != VCAN_PROTOCOL_VERSION) {
+            ESP_LOGE(TAG, "Sender speaks vCAN v%u, this firmware v%u: ignoring its data",
+                     hb.protocol_version, VCAN_PROTOCOL_VERSION);
+        }
+        sender_version_ = hb.protocol_version;
+    }
+}
+
+bool Receiver::protocolMismatch() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return sender_version_ != 0 && sender_version_ != VCAN_PROTOCOL_VERSION;
+}
+
 bool Receiver::isStale(uint32_t timeout_ms) const {
     std::lock_guard<std::mutex> lock(mutex_);
     if (!rx_seen_) return true;
@@ -171,7 +201,7 @@ void Receiver::reset() {
     std::lock_guard<std::mutex> lock(mutex_);
     subscriptions_.clear();
     tracked_pgns_.clear();
-    last_heartbeat_seq_ = 0xFF;
+    sender_version_ = 0;
     rx_seen_ = false;
     last_rx_ms_ = 0;
 }

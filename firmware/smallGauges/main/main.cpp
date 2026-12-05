@@ -31,6 +31,7 @@
 
 // C++ VCAN Receiver Header
 #include "vcan_protocol.h"
+#include "vcan_codec.h"
 #include "vcan_receiver.h"
 
 #define CONFIG_ESPNOW_CHANNEL 1
@@ -127,7 +128,7 @@ static void lvgl_task(void *arg)
 void gauge_task(void *arg)
 {
     bool was_stale = false;
-    static uint16_t s_digital_pins = 0;
+    static bool s_headlights_on = false;
 
     // Wait efficiently for UI initialization without busy-loop polling
     xEventGroupWaitBits(
@@ -156,22 +157,15 @@ void gauge_task(void *arg)
             was_stale = is_stale;
         }
 
-        // Indicators (Digital Pins)
-        uint8_t buf[256];
-        uint8_t len = 0;
-        uint32_t last_seen_ms = 0;
-
-        if (vcan::Receiver::instance().getLastPayload(PGN_EXHAUST_DIG, buf, &len, &last_seen_ms) == ESP_OK)
+        // Headlights (low or high beam) dim every small gauge's backlight.
+        vcan_body_signals_t sig;
+        if (vcan::Receiver::instance().read(PGN_BODY_SIGNALS, sig))
         {
-            constexpr size_t min_len = offsetof(pgn_exhaust_dig_t, digital_pins) + sizeof(pgn_exhaust_dig_t::digital_pins);
-            if (len >= min_len)
-            {
-                const auto *msg = reinterpret_cast<const pgn_exhaust_dig_t *>(buf);
-                s_digital_pins = msg->digital_pins;
-            }
+            s_headlights_on = vcan_state_is_on(sig.states, VCAN_SIG_LOW_BEAM) ||
+                              vcan_state_is_on(sig.states, VCAN_SIG_HIGH_BEAM);
         }
 
-        process_indicators(s_digital_pins);
+        process_indicators(s_headlights_on);
 
         // 1. Fetch payloads and compute smooth state outside the mutex lock
         s_variant->update();

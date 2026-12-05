@@ -13,13 +13,13 @@ extern "C" {
 #define UPDATE_THRESHOLD 2
 #endif
 
- #define INT_SCALING 100 // scale factor for integer values (e.g., 7243 -> 72.43°F)
 
-// UI update helpers used by gauge modules and the main UI dispatcher.
-// Implementations live in updateUI.c.
-void update_coolant_meter(int32_t new_val);
-void update_oil_pressure_meter(int32_t new_val);
-void update_fuel_arc(int32_t new_val);
+// UI update helpers, called with values in real units. Each redraws only when
+// the displayed value moves by more than UPDATE_THRESHOLD, to save LVGL work.
+// NAN (no data) leaves the widget where it is.
+void update_coolant_meter(float temp_f);
+void update_oil_pressure_meter(float psi);
+void update_fuel_arc(float pct);
 
 // Single entry point called by gauge_task each frame.
 // - is_stale indicates whether the telemetry link is considered stale.

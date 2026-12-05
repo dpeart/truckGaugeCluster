@@ -1,6 +1,7 @@
 #include "Globals.h"
 #include "daq_cache.h"
 #include "vcan_protocol.h"
+#include "vcan_codec.h"
 #include "esp_log.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
@@ -48,19 +49,20 @@ static inline uint32_t get_now_ms(void)
 
 /**
  * Calculates current ambient atmospheric pressure in PSI based on altitude.
+ * Used to turn the absolute pressure sensors into gauge pressure.
  *
- * @param altitudeMeters Raw altitude from DAQ cache (uint16_t).
- * @param gpsFix Fix status flag from DAQ cache (0 = no fix, >0 = valid fix).
+ * @param altitudeMeters GPS altitude (NAN when unknown).
+ * @param gpsFix Fix status (0 = no fix): without a fix the home altitude is used.
  * @return Local atmospheric pressure in PSIA.
  */
-float getAmbientBaroPsi(uint16_t altitudeMeters, uint8_t gpsFix)
+float getAmbientBaroPsi(float altitudeMeters, uint8_t gpsFix)
 {
     float altitudeFt = GOSHEN_ALTITUDE_FT;
 
-    // Check if GPS fix is active and altitude is within reasonable atmospheric limits (<= 9000 meters)
-    if (gpsFix > 0 && altitudeMeters < 9000)
+    // Use GPS altitude only with a fix and within sane atmospheric limits
+    if (gpsFix > 0 && !std::isnan(altitudeMeters) && altitudeMeters > -500.0f && altitudeMeters < 9000.0f)
     {
-        altitudeFt = static_cast<float>(altitudeMeters) * 3.28084f;
+        altitudeFt = altitudeMeters * 3.28084f;
     }
 
     // Standard International Barometric Formula
@@ -131,8 +133,7 @@ static esp_err_t read_univin_card(daq_cache_t *cache)
     {
         return ESP_ERR_INVALID_RESPONSE;
     }
-    float batt_volts = batt_mv / 1000.0f;
-    cache->batteryLevel = static_cast<int16_t>(batt_volts * INT_SCALING);
+    cache->battery_v = batt_mv / 1000.0f;
 
     int oil_mv = g_univin_card->readAnalogMv(ADC_OIL_PRESSURE);
     int fuel_mv = g_univin_card->readAnalogMv(ADC_FUEL_PRESSURE);
@@ -143,13 +144,13 @@ static esp_err_t read_univin_card(daq_cache_t *cache)
         return ESP_ERR_INVALID_RESPONSE;
     }
 
-    float ambientBaroPsi = getAmbientBaroPsi(cache->gpsAltitude, cache->gpsFix);
-
-    cache->oilPressure = static_cast<int16_t>(calculatePressure5BAR(static_cast<float>(oil_mv), ambientBaroPsi) * INT_SCALING);
-    cache->fuelPressure = static_cast<int16_t>(calculatePressure5BAR(static_cast<float>(fuel_mv), ambientBaroPsi) * INT_SCALING);
-    cache->boostPressure = static_cast<int16_t>(calculatePressure5BAR(static_cast<float>(boost_mv), ambientBaroPsi) * INT_SCALING);
+    cache->oil_psi = calculatePressure5BAR(static_cast<float>(oil_mv), cache->baro_psia);
+    cache->fuel_psi = calculatePressure5BAR(static_cast<float>(fuel_mv), cache->baro_psia);
+    cache->boost_psi = calculatePressure5BAR(static_cast<float>(boost_mv), cache->baro_psia);
     return ESP_OK;
 }
+
+static inline float c_to_f(float c) { return c * 1.8f + 32.0f; }
 
 static esp_err_t read_rtd_card(daq_cache_t *cache)
 {
@@ -170,11 +171,11 @@ static esp_err_t read_rtd_card(daq_cache_t *cache)
         return ESP_ERR_INVALID_RESPONSE;
     }
 
-    cache->coolantTemp = static_cast<int16_t>(((c_coolant * 1.8f) + 32.0f) * INT_SCALING);
-    cache->oilTemp = static_cast<int16_t>(((c_oil * 1.8f) + 32.0f) * INT_SCALING);
-    cache->transTemp = static_cast<int16_t>(((c_trans * 1.8f) + 32.0f) * INT_SCALING);
-    cache->ambientTemp = static_cast<int16_t>(((c_ambient * 1.8f) + 32.0f) * INT_SCALING);
-    cache->iaTemp = static_cast<int16_t>(((c_ia * 1.8f) + 32.0f) * INT_SCALING);
+    cache->coolant_f = c_to_f(c_coolant);
+    cache->oil_temp_f = c_to_f(c_oil);
+    cache->trans_temp_f = c_to_f(c_trans);
+    cache->ambient_f = c_to_f(c_ambient);
+    cache->intake_f = c_to_f(c_ia);
 
     return ESP_OK;
 }
@@ -192,7 +193,8 @@ static esp_err_t read_digin_card(daq_cache_t *cache)
         return ESP_ERR_INVALID_RESPONSE;
     }
 
-    cache->digitalPins = static_cast<uint16_t>(pins);
+    cache->digital_pins = static_cast<uint16_t>(pins);
+    cache->digital_valid = true;
     return ESP_OK;
 }
 
@@ -210,8 +212,7 @@ static esp_err_t read_mcp9601_card(daq_cache_t *cache)
         return (err != ESP_OK) ? err : ESP_ERR_INVALID_RESPONSE;
     }
 
-    float f_egt = (c_egt * 1.8f) + 32.0f;
-    cache->egTemp = static_cast<int32_t>(f_egt * INT_SCALING);
+    cache->egt_f = c_to_f(c_egt);
 
     return ESP_OK;
 }
@@ -223,44 +224,51 @@ static esp_err_t read_gnss_card(daq_cache_t *cache)
         return ESP_ERR_NOT_FOUND;
     }
 
-    // Time & Date
+    // UTC date & time. The module reports a zero date until it has synced.
     sTim_t date = g_gnss_card->getDate();
     sTim_t utc = g_gnss_card->getUTC();
 
-    cache->gnssYear = static_cast<uint16_t>(date.year);
-    cache->gnssMonth = static_cast<uint8_t>(date.month);
-    cache->gnssDay = static_cast<uint8_t>(date.date);
-    cache->gnssHour = static_cast<uint8_t>(utc.hour);
-    cache->gnssMinute = static_cast<uint8_t>(utc.minute);
-    cache->gnssSecond = static_cast<uint8_t>(utc.second);
+    cache->year = date.year;
+    cache->month = date.month;
+    cache->day = date.date;
+    cache->hour = utc.hour;
+    cache->minute = utc.minute;
+    cache->second = utc.second;
+    cache->time_valid = date.year >= 2020;
 
-    // Geographic Coordinates (Decimal Degrees * 1e6)
+    // Fix quality. The module doesn't report fix type or HDOP, so a fix is
+    // inferred from the satellite count (4+ = 3D).
+    uint8_t sats = g_gnss_card->getNumSatUsed();
+    cache->gps_sats = sats;
+    cache->gps_fix = (sats >= 4) ? 2 : 0;
+    cache->hdop = NAN;
+
+    if (cache->gps_fix == 0)
+    {
+        // Without a fix the position and motion readings are meaningless.
+        cache->lat_deg = cache->lon_deg = NAN;
+        cache->gps_speed_mph = cache->heading_deg = cache->altitude_m = NAN;
+        return ESP_OK;
+    }
+
+    // The module gives unsigned degrees plus a hemisphere letter.
     sLonLat_t lat = g_gnss_card->getLat();
     sLonLat_t lon = g_gnss_card->getLon();
+    cache->lat_deg = (lat.latDirection == 'S') ? -lat.latitudeDegree : lat.latitudeDegree;
+    cache->lon_deg = (lon.lonDirection == 'W') ? -lon.lonitudeDegree : lon.lonitudeDegree;
 
-    cache->lat = static_cast<int32_t>(lat.latitudeDegree * 1e6f);
-    cache->lon = static_cast<int32_t>(lon.lonitudeDegree * 1e6f);
-
-    // Speed (Knots to MPH -> uint32_t)
-    float speedKnots = g_gnss_card->getSog();
-    cache->gpsSpeed = static_cast<uint32_t>(speedKnots * 1.15078f);
-
-    // Altitude (Meters -> uint16_t)
-    float altMeters = g_gnss_card->getAlt();
-    cache->gpsAltitude = static_cast<uint16_t>(altMeters > 0.0f ? altMeters : 0.0f);
-
-    // Fix & Satellites
-    uint8_t sats = g_gnss_card->getNumSatUsed();
-    cache->gpsSatCount = sats;
-    cache->gpsFix = (sats >= 4) ? 1 : 0;
+    cache->gps_speed_mph = static_cast<float>(g_gnss_card->getSog() * 1.15078); // knots -> mph
+    cache->heading_deg = static_cast<float>(g_gnss_card->getCog());
+    cache->altitude_m = static_cast<float>(g_gnss_card->getAlt());
 
     return ESP_OK;
 }
 
-static inline int32_t scale_sine_float(float rad, float min_val, float max_val)
+// Maps a sine phase to a value sweeping between min and max.
+static inline float sine_sweep(float rad, float min_val, float max_val)
 {
     float norm = (std::sin(rad) + 1.0f) * 0.5f;
-    return static_cast<int32_t>(min_val + (norm * (max_val - min_val)));
+    return min_val + (norm * (max_val - min_val));
 }
 
 // ---------------------------------------------------------------------------
@@ -316,6 +324,8 @@ static void sim_drive_cycle(float t, float *rpm, float *mph, int *gear)
     *rpm = IDLE;
 }
 
+// Replaces every signal with moving test values, so all gauges can be
+// exercised on the bench without sensors. Health reports every source as OK.
 static void inject_debug_simulation(daq_cache_t *cache)
 {
     if (!DEBUG_SIMULATION_MODE || !cache)
@@ -331,57 +341,114 @@ static void inject_debug_simulation(daq_cache_t *cache)
     float rad_off1 = std::fmod(rad_main + 1.57079632f, 2.0f * 3.14159265f);
     float rad_off2 = std::fmod(rad_main + 3.14159265f, 2.0f * 3.14159265f);
 
+    // Drive cycle for the needles, plus distance integrated from speed.
+    static int64_t last_us = 0;
+    const int64_t now_us = esp_timer_get_time();
     {
-        const float t = std::fmod(static_cast<float>(esp_timer_get_time()) / 1e6f, 37.0f);
+        const float t = std::fmod(static_cast<float>(now_us) / 1e6f, 37.0f);
         float sim_rpm, sim_mph;
         int sim_gear;
         sim_drive_cycle(t, &sim_rpm, &sim_mph, &sim_gear);
-        cache->rpm = static_cast<uint16_t>(sim_rpm + 0.5f);
-        cache->speed = static_cast<uint16_t>(sim_mph + 0.5f);
-        cache->gearPosition = static_cast<uint8_t>(sim_gear);
+        cache->rpm = sim_rpm;
+        cache->speed_mph = sim_mph;
+        cache->gear = sim_gear;
+        cache->gear_valid = true;
     }
-    cache->odometerTenths += (cache->speed > 10) ? 1 : 0;
+    if (std::isnan(cache->odometer_mi)) cache->odometer_mi = 123456.0;
+    if (last_us != 0) cache->odometer_mi += cache->speed_mph * ((now_us - last_us) / 3.6e9);
+    last_us = now_us;
 
-    cache->oilPressure = scale_sine_float(rad_main, 10.0f, 90.0f) * INT_SCALING;
-    cache->fuelPressure = scale_sine_float(rad_off1, 20.0f, 70.0f) * INT_SCALING;
-    cache->boostPressure = scale_sine_float(rad_main, 0.0f, 60.0f) * INT_SCALING;
-    cache->batteryLevel = scale_sine_float(rad_main, 10.0f, 14.7f) * INT_SCALING;
+    cache->oil_psi = sine_sweep(rad_main, 10.0f, 90.0f);
+    cache->fuel_psi = sine_sweep(rad_off1, 20.0f, 70.0f);
+    cache->boost_psi = sine_sweep(rad_main, 0.0f, 60.0f);
+    cache->battery_v = sine_sweep(rad_main, 10.0f, 14.7f);
+    cache->baro_psia = 14.4f;
 
-    cache->coolantTemp = scale_sine_float(rad_main, 150.0f, 250.0f) * INT_SCALING;
-    cache->oilTemp = scale_sine_float(rad_off1, 150.0f, 300.0f) * INT_SCALING;
-    cache->transTemp = scale_sine_float(rad_off2, 80.0f, 250.0f) * INT_SCALING;
-    cache->iaTemp = scale_sine_float(rad_main, 50.0f, 200.0f) * INT_SCALING;
-    cache->ambientTemp = scale_sine_float(rad_off1, 5.0f, 105.0f) * INT_SCALING;
-    cache->egTemp = scale_sine_float(rad_main, 200.0f, 1400.0f) * INT_SCALING;
+    cache->coolant_f = sine_sweep(rad_main, 150.0f, 250.0f);
+    cache->oil_temp_f = sine_sweep(rad_off1, 150.0f, 300.0f);
+    cache->trans_temp_f = sine_sweep(rad_off2, 80.0f, 250.0f);
+    cache->intake_f = sine_sweep(rad_main, 50.0f, 200.0f);
+    cache->ambient_f = sine_sweep(rad_off1, 5.0f, 105.0f);
+    cache->egt_f = sine_sweep(rad_main, 200.0f, 1400.0f);
 
-    cache->fuelLevel = scale_sine_float(rad_off2, 0.0f, 100.0f) * INT_SCALING;
+    cache->fuel_pct = sine_sweep(rad_off2, 0.0f, 100.0f);
+    cache->cruise_set_mph = NAN;
 
+    // One input channel at a time, so every lamp/warning lights in turn.
     uint8_t active_pin = (step / 8) % 15;
-    cache->digitalPins = (1U << active_pin);
+    cache->digital_pins = (1U << active_pin);
+    cache->digital_valid = true;
 
-    cache->accelX = static_cast<int16_t>(scale_sine_float(rad_off1, -500.0f, 500.0f));
-    cache->accelY = static_cast<int16_t>(scale_sine_float(rad_off2, -500.0f, 500.0f));
-    cache->accelZ = static_cast<int16_t>(scale_sine_float(rad_main, 960.0f, 1020.0f));
+    cache->lat_deg = 37.774929 + sine_sweep(rad_main, 0.0f, 0.0005f);
+    cache->lon_deg = -122.419416 + sine_sweep(rad_main, 0.0f, 0.0005f);
+    cache->gps_speed_mph = cache->speed_mph;
+    cache->altitude_m = sine_sweep(rad_off1, 100.0f, 250.0f);
+    cache->heading_deg = sine_sweep(rad_main, 0.0f, 359.9f);
+    cache->hdop = 0.9f;
+    cache->gps_fix = 2;
+    cache->gps_sats = static_cast<uint8_t>(sine_sweep(rad_off2, 8.0f, 12.0f));
 
-    cache->lat = 37774929 + scale_sine_float(rad_main, 0.0f, 500.0f);
-    cache->lon = -122419416 + scale_sine_float(rad_main, 0.0f, 500.0f);
-    cache->gpsSpeed = cache->speed;
-    cache->gpsAltitude = static_cast<uint16_t>(scale_sine_float(rad_off1, 100.0f, 250.0f));
-    cache->headingDeg = static_cast<int16_t>(scale_sine_float(rad_main, 0.0f, 35999.0f));
-    cache->gpsFix = 1;
-    cache->gpsSatCount = static_cast<uint8_t>(scale_sine_float(rad_off2, 8.0f, 12.0f));
+    cache->year = 2026;
+    cache->month = 10;
+    cache->day = 4;
+    cache->hour = (step / 10) % 24;
+    cache->minute = (step * 2) % 60;
+    cache->second = (step * 5) % 60;
+    cache->time_valid = true;
 
-    static const char *dirs[8] = {"N  ", "NE ", "E  ", "SE ", "S  ", "SW ", "W  ", "NW "};
-    int32_t heading_positive = (cache->headingDeg < 0) ? 0 : cache->headingDeg;
-    uint32_t dir_idx = (((heading_positive / 100) + 22) / 45) % 8;
-    memcpy(cache->compass4, dirs[dir_idx], 4);
+    for (int i = 0; i < VCAN_HEALTH_SIMULATION; ++i)
+    {
+        if (i != VCAN_HEALTH_IMU && i != VCAN_HEALTH_TCM) cache->health[i] = VCAN_STATE_ON;
+    }
+}
 
-    cache->gnssYear = 2026;
-    cache->gnssMonth = 10;
-    cache->gnssDay = 4;
-    cache->gnssHour = (step / 10) % 24;
-    cache->gnssMinute = (step * 2) % 60;
-    cache->gnssSecond = (step * 5) % 60;
+// -----------------------------------------------------------------------------
+// Missing-data handling
+// When a card is missing or its read fails, its signals become NAN (sent as
+// "not available") instead of repeating the last good value forever.
+// -----------------------------------------------------------------------------
+static void invalidate_univin(daq_cache_t *c) { c->battery_v = c->oil_psi = c->fuel_psi = c->boost_psi = NAN; }
+static void invalidate_rtd(daq_cache_t *c)
+{
+    c->coolant_f = c->oil_temp_f = c->trans_temp_f = c->ambient_f = c->intake_f = NAN;
+}
+static void invalidate_digin(daq_cache_t *c) { c->digital_valid = false; }
+static void invalidate_egt(daq_cache_t *c) { c->egt_f = NAN; }
+static void invalidate_gnss(daq_cache_t *c)
+{
+    c->lat_deg = c->lon_deg = NAN;
+    c->gps_speed_mph = c->heading_deg = c->altitude_m = c->hdop = NAN;
+    c->gps_fix = 0;
+    c->gps_sats = 0xFF;
+    c->time_valid = false;
+}
+
+// Heartbeat health for one source: not fitted, cut out by its circuit
+// breaker, or working (a few transient read errors still count as working).
+static uint8_t health_state(esp_err_t last_err, const dev_health_t &h)
+{
+    if (last_err == ESP_ERR_NOT_FOUND) return VCAN_STATE_NA;
+    if (h.circuit_breaker_tripped) return VCAN_STATE_ERROR;
+    return VCAN_STATE_ON;
+}
+
+// Everything starts as "no value"; nothing reads gear, fuel level, rpm,
+// road speed or cruise yet, so those stay NAN until a source exists.
+static void cache_set_unknown(daq_cache_t *c)
+{
+    memset(c, 0, sizeof(*c));
+    invalidate_univin(c);
+    invalidate_rtd(c);
+    invalidate_digin(c);
+    invalidate_egt(c);
+    invalidate_gnss(c);
+    c->rpm = c->speed_mph = NAN;
+    c->gear_valid = false;
+    c->fuel_pct = NAN;
+    c->baro_psia = NAN;
+    c->cruise_set_mph = NAN;
+    c->odometer_mi = NAN;
+    memset(c->health, VCAN_STATE_NA, sizeof(c->health));
 }
 
 // -----------------------------------------------------------------------------
@@ -465,7 +532,7 @@ esp_err_t daq_cache_init(void)
         ESP_LOGW(TAG, "MCP9601 EGT sensor failed to begin (%s).", esp_err_to_name(mcp_err));
     }
 
-    memset(&g_daq_cache, 0, sizeof(daq_cache_t));
+    cache_set_unknown(&g_daq_cache);
     daq_cache_reset_circuit_breakers();
 
     ESP_LOGI(TAG, "DAQ Cache initialized (Debug Sim: %s)",
@@ -484,38 +551,51 @@ esp_err_t daq_cache_update(void)
     }
     else
     {
-        memset(&working_cache, 0, sizeof(daq_cache_t));
+        cache_set_unknown(&working_cache);
     }
 
-    if (!g_univin_health.circuit_breaker_tripped)
-    {
-        esp_err_t err = read_univin_card(&working_cache);
-        check_and_update_health(&g_univin_health, err, "UNIVIN_CARD");
-    }
+    // Each card: read it unless its circuit breaker has tripped. A transient
+    // read error keeps the last good values (no flicker on the gauges); once the
+    // card is missing or cut out, its signals become "not available".
+    struct CardStep {
+        dev_health_t *health;
+        esp_err_t (*read)(daq_cache_t *);
+        void (*invalidate)(daq_cache_t *);
+        const char *name;
+        int slot;
+    };
+    static esp_err_t last_err[5] = {ESP_OK, ESP_OK, ESP_OK, ESP_OK, ESP_OK};
+    static const CardStep steps[] = {
+        {&g_gnss_health,    read_gnss_card,    invalidate_gnss,   "GNSS_CARD",    VCAN_HEALTH_GNSS},
+        {&g_univin_health,  read_univin_card,  invalidate_univin, "UNIVIN_CARD",  VCAN_HEALTH_ANALOG},
+        {&g_rtd_health,     read_rtd_card,     invalidate_rtd,    "RTD_CARD",     VCAN_HEALTH_RTD},
+        {&g_digin_health,   read_digin_card,   invalidate_digin,  "DIGIN_CARD",   VCAN_HEALTH_DIGITAL},
+        {&g_mcp9601_health, read_mcp9601_card, invalidate_egt,    "MCP9601_CARD", VCAN_HEALTH_EGT},
+    };
 
-    if (!g_rtd_health.circuit_breaker_tripped)
+    for (size_t i = 0; i < sizeof(steps) / sizeof(steps[0]); ++i)
     {
-        esp_err_t err = read_rtd_card(&working_cache);
-        check_and_update_health(&g_rtd_health, err, "RTD_CARD");
-    }
+        const CardStep &st = steps[i];
+        // GNSS goes first: the pressure cards need this pass's barometric pressure.
+        if (st.read == read_univin_card)
+        {
+            working_cache.baro_psia = getAmbientBaroPsi(working_cache.altitude_m, working_cache.gps_fix);
+        }
 
-    if (!g_digin_health.circuit_breaker_tripped)
-    {
-        esp_err_t err = read_digin_card(&working_cache);
-        check_and_update_health(&g_digin_health, err, "DIGIN_CARD");
+        if (!st.health->circuit_breaker_tripped)
+        {
+            last_err[i] = st.read(&working_cache);
+            check_and_update_health(st.health, last_err[i], st.name);
+        }
+        if (last_err[i] == ESP_ERR_NOT_FOUND || st.health->circuit_breaker_tripped)
+        {
+            st.invalidate(&working_cache);
+        }
+        working_cache.health[st.slot] = health_state(last_err[i], *st.health);
     }
-
-    if (!g_mcp9601_health.circuit_breaker_tripped)
-    {
-        esp_err_t err = read_mcp9601_card(&working_cache);
-        check_and_update_health(&g_mcp9601_health, err, "MCP9601_CARD");
-    }
-
-    if (!g_gnss_health.circuit_breaker_tripped)
-    {
-        esp_err_t err = read_gnss_card(&working_cache);
-        check_and_update_health(&g_gnss_health, err, "GNSS_CARD");
-    }
+    working_cache.health[VCAN_HEALTH_IMU] = VCAN_STATE_NA;
+    working_cache.health[VCAN_HEALTH_TCM] = VCAN_STATE_NA;
+    working_cache.health[VCAN_HEALTH_SIMULATION] = vcan_state_from_bool(DEBUG_SIMULATION_MODE);
 
     if (DEBUG_SIMULATION_MODE)
     {
@@ -525,42 +605,27 @@ esp_err_t daq_cache_update(void)
     static uint32_t last_log_ms = 0;
     uint32_t now = get_now_ms();
 
-    if (now - last_log_ms >= 1000) //[cite: 3]
+    if (now - last_log_ms >= 1000)
     {
-        ESP_LOGI(TAG, "=== REAL DAQ BROADCAST FRAME ==="); //[cite: 3]
-        ESP_LOGI(TAG, "  RPM: %u | Speed: %u mph | Gear: %u",
-                 working_cache.rpm, working_cache.speed, working_cache.gearPosition); //[cite: 3]
-
-        ESP_LOGI(TAG, "  Batt: %d (%.2fV) | Fuel: %d (%.1f%%) | DigPins: 0x%04X",
-                 working_cache.batteryLevel,
-                 (float)working_cache.batteryLevel / INT_SCALING,
-                 working_cache.fuelLevel,
-                 (float)working_cache.fuelLevel / INT_SCALING,
-                 working_cache.digitalPins); //[cite: 3]
-
-        ESP_LOGI(TAG, "  Temps (°F): Coolant=%.1f, Trans=%.1f, IAT=%.1f, EGT=%.1f",
-                 (float)working_cache.coolantTemp / INT_SCALING,
-                 (float)working_cache.transTemp / INT_SCALING,
-                 (float)working_cache.iaTemp / INT_SCALING,
-                 (float)working_cache.egTemp / INT_SCALING); //[cite: 3]
-
-        ESP_LOGI(TAG, "  Pressures (PSI): Oil=%.1f, Fuel=%.1f, Boost=%.1f",
-                 (float)working_cache.oilPressure / INT_SCALING,
-                 (float)working_cache.fuelPressure / INT_SCALING,
-                 (float)working_cache.boostPressure / INT_SCALING); //[cite: 3]
-
-        // FIXED: gpsHasLock -> gpsFix
-        ESP_LOGI(TAG, "  GNSS UTC: %04u-%02u-%02u %02u:%02u:%02u | Sats: %u | Lock: %s",
-                 working_cache.gnssYear, working_cache.gnssMonth, working_cache.gnssDay,
-                 working_cache.gnssHour, working_cache.gnssMinute, working_cache.gnssSecond,
-                 working_cache.gpsSatCount, (working_cache.gpsFix > 0) ? "YES" : "NO");
-
-        // FIXED: gpsAltitudeMeters -> gpsAltitude
-        ESP_LOGI(TAG, "  GNSS Pos: Lat %.6f, Lon %.6f | Alt: %um | Speed: %u mph",
-                 (float)working_cache.lat / 1e6f, (float)working_cache.lon / 1e6f,
-                 working_cache.gpsAltitude, working_cache.gpsSpeed);
-
-        last_log_ms = now; //[cite: 3]
+        const daq_cache_t &c = working_cache;
+        ESP_LOGI(TAG, "=== DAQ FRAME ===");
+        ESP_LOGI(TAG, "  RPM: %.0f | Speed: %.1f mph | Gear: %d%s",
+                 c.rpm, c.speed_mph, c.gear, c.gear_valid ? "" : " (n/a)");
+        ESP_LOGI(TAG, "  Batt: %.2f V | Fuel: %.1f %% | DigPins: 0x%04X%s",
+                 c.battery_v, c.fuel_pct, c.digital_pins, c.digital_valid ? "" : " (n/a)");
+        ESP_LOGI(TAG, "  Temps (F): Coolant=%.1f Oil=%.1f Trans=%.1f IAT=%.1f Amb=%.1f EGT=%.1f",
+                 c.coolant_f, c.oil_temp_f, c.trans_temp_f, c.intake_f, c.ambient_f, c.egt_f);
+        ESP_LOGI(TAG, "  Pressures (psi): Oil=%.1f Fuel=%.1f Boost=%.1f Baro=%.2f",
+                 c.oil_psi, c.fuel_psi, c.boost_psi, c.baro_psia);
+        ESP_LOGI(TAG, "  GNSS UTC: %04u-%02u-%02u %02u:%02u:%02u%s | Sats: %u | Fix: %u",
+                 c.year, c.month, c.day, c.hour, c.minute, c.second,
+                 c.time_valid ? "" : " (n/a)", c.gps_sats, c.gps_fix);
+        ESP_LOGI(TAG, "  GNSS Pos: %.6f, %.6f | Alt: %.0f m | Speed: %.1f mph | Hdg: %.1f",
+                 c.lat_deg, c.lon_deg, c.altitude_m, c.gps_speed_mph, c.heading_deg);
+        ESP_LOGI(TAG, "  Health: %u %u %u %u %u %u %u %u | Odo: %.1f mi",
+                 c.health[0], c.health[1], c.health[2], c.health[3],
+                 c.health[4], c.health[5], c.health[6], c.health[7], c.odometer_mi);
+        last_log_ms = now;
     }
 
     if (xSemaphoreTake(g_cache_mutex, portMAX_DELAY) == pdTRUE)

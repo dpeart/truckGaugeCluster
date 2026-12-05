@@ -1,6 +1,11 @@
 #ifndef VCAN_SENDER_H
 #define VCAN_SENDER_H
 
+// Broadcasts vCAN messages over ESP-NOW. Used only by the DAQ.
+//
+// One send() overload per message type ties each struct to its PGN and
+// priority, so a message can't be sent under the wrong PGN.
+
 #include "esp_err.h"
 #include "vcan_protocol.h"
 #include <mutex>
@@ -18,22 +23,19 @@ namespace vcan
 
         esp_err_t sendRawPayload(uint16_t pgn, uint8_t src_addr, uint8_t priority, const void *payload, uint8_t len);
 
-        // Overloads using clean pgn_*_t types
-        // Inside vcan_sender.h in class Sender:
-
-        esp_err_t send(const pgn_heartbeat_t &msg) { return sendRawPayload(PGN_HEARTBEAT, 0x00, CAN_PRIORITY_HIGH, &msg, sizeof(msg)); }
-        esp_err_t send(const pgn_engine_core_t &msg) { return sendRawPayload(PGN_ENGINE_CORE, 0x00, CAN_PRIORITY_HIGH, &msg, sizeof(msg)); }
-        esp_err_t send(const pgn_pressures_t &msg) { return sendRawPayload(PGN_PRESSURES, 0x00, CAN_PRIORITY_HIGH, &msg, sizeof(msg)); }
-        esp_err_t send(const pgn_temps_t &msg) { return sendRawPayload(PGN_TEMPS, 0x00, CAN_PRIORITY_MED, &msg, sizeof(msg)); }
-        esp_err_t send(const pgn_exhaust_dig_t &msg) { return sendRawPayload(PGN_EXHAUST_DIG, 0x00, CAN_PRIORITY_MED, &msg, sizeof(msg)); }
-        esp_err_t send(const pgn_cruise_odo_t &msg) { return sendRawPayload(PGN_CRUISE_ODO, 0x00, CAN_PRIORITY_LOW, &msg, sizeof(msg)); }
-        esp_err_t send(const pgn_gps_pos_t &msg) { return sendRawPayload(PGN_GPS_POS, 0x00, CAN_PRIORITY_MED, &msg, sizeof(msg)); }
-
-        // Add this missing line:
-        esp_err_t send(const pgn_gps_motion_t &msg) { return sendRawPayload(PGN_GPS_MOTION, 0x00, CAN_PRIORITY_MED, &msg, sizeof(msg)); }
-
-        esp_err_t send(const pgn_gps_status_t &msg) { return sendRawPayload(PGN_GPS_STATUS, 0x00, CAN_PRIORITY_LOW, &msg, sizeof(msg)); }
-        esp_err_t send(const pgn_gnss_time_t &msg) { return sendRawPayload(PGN_GNSS_TIME, 0x00, CAN_PRIORITY_HIGH, &msg, sizeof(msg)); }
+        esp_err_t send(const vcan_sys_heartbeat_t &m)  { return sendMsg(PGN_SYS_HEARTBEAT, VCAN_PRIO_NORMAL, m); }
+        esp_err_t send(const vcan_pt_drive_t &m)       { return sendMsg(PGN_PT_DRIVE,      VCAN_PRIO_FAST,   m); }
+        esp_err_t send(const vcan_pt_temps_t &m)       { return sendMsg(PGN_PT_TEMPS,      VCAN_PRIO_NORMAL, m); }
+        esp_err_t send(const vcan_pt_pressures_t &m)   { return sendMsg(PGN_PT_PRESSURES,  VCAN_PRIO_NORMAL, m); }
+        esp_err_t send(const vcan_pt_cruise_t &m)      { return sendMsg(PGN_PT_CRUISE,     VCAN_PRIO_NORMAL, m); }
+        esp_err_t send(const vcan_body_signals_t &m)   { return sendMsg(PGN_BODY_SIGNALS,  VCAN_PRIO_FAST,   m); }
+        esp_err_t send(const vcan_body_distance_t &m)  { return sendMsg(PGN_BODY_DISTANCE, VCAN_PRIO_NORMAL, m); }
+        esp_err_t send(const vcan_elec_levels_t &m)    { return sendMsg(PGN_ELEC_LEVELS,   VCAN_PRIO_NORMAL, m); }
+        esp_err_t send(const vcan_env_air_t &m)        { return sendMsg(PGN_ENV_AIR,       VCAN_PRIO_NORMAL, m); }
+        esp_err_t send(const vcan_nav_position_t &m)   { return sendMsg(PGN_NAV_POSITION,  VCAN_PRIO_NORMAL, m); }
+        esp_err_t send(const vcan_nav_motion_t &m)     { return sendMsg(PGN_NAV_MOTION,    VCAN_PRIO_NORMAL, m); }
+        esp_err_t send(const vcan_nav_status_t &m)     { return sendMsg(PGN_NAV_STATUS,    VCAN_PRIO_NORMAL, m); }
+        esp_err_t send(const vcan_nav_time_t &m)       { return sendMsg(PGN_NAV_TIME,      VCAN_PRIO_NORMAL, m); }
 
     private:
         Sender() = default;
@@ -41,6 +43,13 @@ namespace vcan
 
         Sender(const Sender &) = delete;
         Sender &operator=(const Sender &) = delete;
+
+        template <typename T>
+        esp_err_t sendMsg(uint16_t pgn, uint8_t priority, const T &m)
+        {
+            static_assert(sizeof(T) == VCAN_PAYLOAD_LEN, "vCAN messages are 8 bytes");
+            return sendRawPayload(pgn, VCAN_SA_DAQ, priority, &m, sizeof(m));
+        }
 
         std::mutex mutex_;
         bool initialized_ = false;

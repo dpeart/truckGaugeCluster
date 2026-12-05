@@ -54,7 +54,7 @@ static constexpr uint32_t GAUGE_UPDATE_PERIOD_MS = 10; // faster than the 15 ms 
 // Once a second, logs on tag "DIAG":
 //   fr      frames rendered        rmax/ravg  render time per frame (ms)
 //   pxmax   largest frame (px)     tgap       longest gap between gauge-timer runs (ms)
-//   msgs    ENGINE_CORE msgs seen  mgap       longest gap between their arrivals (ms)
+//   msgs    PT_DRIVE msgs seen     mgap       longest gap between their arrivals (ms)
 //   vgap    longest time the speed/RPM value went unchanged while sweeping (ms)
 // ------------------------------------------------------------
 #define GAUGE_DIAG 0
@@ -68,7 +68,7 @@ static struct
     uint32_t msgs, prev_seen_ms, msg_gap_max_ms;
     uint32_t last_val_change_ms, val_gap_max_ms;
     uint16_t prev_rpm;
-    int16_t prev_speed;
+    uint16_t prev_speed;
     int64_t window_start_us;
 } s_diag;
 
@@ -87,10 +87,9 @@ static void diag_on_gauge_tick()
         s_diag.tick_gap_max_us = now_us - s_diag.last_tick_us;
     s_diag.last_tick_us = now_us;
 
-    uint8_t buf[64];
-    uint8_t len = 0;
+    vcan_pt_drive_t m;
     uint32_t seen_ms = 0;
-    if (vcan::Receiver::instance().getLastPayload(PGN_ENGINE_CORE, buf, &len, &seen_ms) == ESP_OK &&
+    if (vcan::Receiver::instance().read(PGN_PT_DRIVE, m, &seen_ms) &&
         seen_ms != s_diag.prev_seen_ms)
     {
         if (s_diag.prev_seen_ms && seen_ms - s_diag.prev_seen_ms > s_diag.msg_gap_max_ms)
@@ -98,17 +97,13 @@ static void diag_on_gauge_tick()
         s_diag.prev_seen_ms = seen_ms;
         s_diag.msgs++;
 
-        if (len >= 4) // rpm + speed
+        if (m.engine_rpm != s_diag.prev_rpm || m.road_speed != s_diag.prev_speed)
         {
-            const auto *m = reinterpret_cast<const pgn_engine_core_t *>(buf);
-            if (m->rpm != s_diag.prev_rpm || m->speed != s_diag.prev_speed)
-            {
-                if (s_diag.last_val_change_ms && seen_ms - s_diag.last_val_change_ms > s_diag.val_gap_max_ms)
-                    s_diag.val_gap_max_ms = seen_ms - s_diag.last_val_change_ms;
-                s_diag.last_val_change_ms = seen_ms;
-                s_diag.prev_rpm = m->rpm;
-                s_diag.prev_speed = m->speed;
-            }
+            if (s_diag.last_val_change_ms && seen_ms - s_diag.last_val_change_ms > s_diag.val_gap_max_ms)
+                s_diag.val_gap_max_ms = seen_ms - s_diag.last_val_change_ms;
+            s_diag.last_val_change_ms = seen_ms;
+            s_diag.prev_rpm = m.engine_rpm;
+            s_diag.prev_speed = m.road_speed;
         }
     }
 

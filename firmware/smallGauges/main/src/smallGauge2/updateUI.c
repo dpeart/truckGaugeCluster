@@ -9,40 +9,36 @@ static int32_t cached_iat = -999;
 static int32_t cached_egt = -999;
 static int32_t cached_battery = -999;
 
-void update_iat_meter(int32_t new_val)
+void update_iat_meter(float temp_f)
 {
-    if (objects.iat == NULL) return;
+    if (objects.iat == NULL || isnan(temp_f)) return;
 
-    int32_t display_val = new_val / INT_SCALING; // Convert 5000->50°F, 20000->200°F
-
-    // Check delta against actual integer display degrees
-    if (abs(display_val - cached_iat) >= 1)
+    int32_t display_val = lroundf(temp_f);
+    if (display_val != cached_iat)
     {
         lv_meter_set_indicator_value(objects.iat, screen_main_state.iat_temp, display_val);
         cached_iat = display_val;
     }
 }
 
-void update_egt_meter(int32_t new_val)
+void update_egt_meter(float temp_f)
 {
-    if (objects.egt == NULL) return;
+    if (objects.egt == NULL || isnan(temp_f)) return;
 
-    int32_t display_val = new_val / INT_SCALING; // Convert 20000->200°F, 140000->1400°F
-
-    if (abs(display_val - cached_egt) >= 1)
+    int32_t display_val = lroundf(temp_f);
+    if (display_val != cached_egt)
     {
         lv_meter_set_indicator_value(objects.egt, screen_main_state.egt_temp, display_val);
         cached_egt = display_val;
     }
 }
 
-void update_battery_arc(int32_t new_val)
+void update_battery_arc(float volts)
 {
-    if (objects.battery == NULL) return;
+    if (objects.battery == NULL || isnan(volts)) return;
 
-    // Divide by 10 to get tenths of a volt (1150 raw -> 115 [11.5V])
-    int32_t display_val = new_val / 10;
-
+    // The arc's range is in tenths of a volt (115 = 11.5 V).
+    int32_t display_val = lroundf(volts * 10.0f);
     if (display_val != cached_battery)
     {
         lv_arc_set_value(objects.battery, display_val);

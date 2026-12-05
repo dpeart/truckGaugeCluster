@@ -1,6 +1,7 @@
 #include "sender_sched.h"
 #include "vcan_protocol.h"
 #include "vcan_sender.h"
+#include "vcan_codec.h"
 #include "daq_cache.h"
 #include "esp_timer.h"
 #include "esp_log.h"
@@ -63,125 +64,204 @@ static int cmp_sched(const void *a, const void *b)
     return 0;
 }
 
+// ---------------------------------------------------------------------------
+// Wiring -> protocol signal map. The only place that knows which digital input
+// channel carries which signal; change it here when the harness changes.
+// Signals not listed are sent as "not available".
+// ---------------------------------------------------------------------------
+struct DigMap
+{
+    uint8_t channel; // DIG_* (1-based input channel)
+    uint8_t signal;  // index into the message's 2-bit state field
+};
+
+static const DigMap BODY_MAP[] = {
+    {DIG_LEFT, VCAN_SIG_LEFT_TURN},
+    {DIG_RIGHT, VCAN_SIG_RIGHT_TURN},
+    {DIG_HEAD_HIGH, VCAN_SIG_HIGH_BEAM},
+    {DIG_HEAD_LOW, VCAN_SIG_LOW_BEAM},
+    {DIG_PARKING_BRAKE, VCAN_SIG_PARKING_BRAKE},
+    {DIG_BRAKE_LIGHT, VCAN_SIG_BRAKE_LIGHT},
+    {DIG_WATER_FUEL, VCAN_SIG_WATER_IN_FUEL},
+    {DIG_LOW_WASHER, VCAN_SIG_LOW_WASHER},
+    {DIG_IGNITION, VCAN_SIG_IGNITION},
+    {DIG_RUNNING, VCAN_SIG_ENGINE_RUNNING},
+};
+
+static const DigMap TRANS_MAP[] = {
+    {DIG_OVER_DRIVE, VCAN_TRANS_OVERDRIVE},
+    {DIG_TCC, VCAN_TRANS_TCC_LOCK},
+};
+
+static const DigMap CRUISE_MAP[] = {
+    {DIG_CRUISE_ON, VCAN_CRUISE_ENABLED},
+    {DIG_CRUISE_SET, VCAN_CRUISE_SET_SW},
+    {DIG_CRUISE_RESUME, VCAN_CRUISE_RESUME_SW},
+};
+
+// Fills the mapped 2-bit states from the input card; every other slot stays
+// "not available" (the caller pre-fills the field with 0xFF).
+template <size_t N>
+static void map_digital(const daq_cache_t &c, const DigMap (&map)[N], uint8_t *states)
+{
+    for (const DigMap &m : map)
+    {
+        const uint8_t st = !c.digital_valid ? VCAN_STATE_NA
+                                            : vcan_state_from_bool((c.digital_pins >> (m.channel - 1)) & 1U);
+        vcan_state_set(states, m.signal, st);
+    }
+}
+
+// Builds one message from the latest DAQ snapshot and broadcasts it.
+// Every message starts as all 0xFF, so anything not set is "not available"
+// and reserved bytes follow the J1939 convention.
 void send_pgn_now(uint32_t pgn)
 {
     auto &sender = vcan::Sender::instance();
 
-    // Retrieve thread-safe DAQ cache snapshot
-    daq_cache_t cache{};
-    if (daq_cache_get(&cache) != ESP_OK)
+    daq_cache_t c{};
+    if (daq_cache_get(&c) != ESP_OK)
     {
-        return; // Cache lock or retrieval failed
+        return; // cache busy; the scheduler retries next pass
     }
 
     switch (pgn)
     {
-    case PGN_HEARTBEAT:
+    case PGN_SYS_HEARTBEAT:
     {
-        pgn_heartbeat_t msg{};
-        static uint8_t hb_seq = 0;
-        msg.seq = ++hb_seq;
-        msg.protocol_version = 1;
-        msg.uptime_ms = now_ms();
-        sender.send(msg);
+        vcan_sys_heartbeat_t m;
+        memset(&m, 0xFF, sizeof(m));
+        static uint8_t seq = 0;
+        m.seq = ++seq;
+        m.protocol_version = VCAN_PROTOCOL_VERSION;
+        m.uptime_s = now_ms() / 1000;
+        for (unsigned i = 0; i < 8; ++i)
+            vcan_state_set(m.health, i, c.health[i]);
+        sender.send(m);
         break;
     }
-    case PGN_ENGINE_CORE:
+    case PGN_PT_DRIVE:
     {
-        pgn_engine_core_t msg{};
-        msg.rpm          = (uint16_t)cache.rpm;          // [0..1]
-        msg.speed        = (int16_t)cache.speed;         // [2..3]
-        msg.gear_position = (int16_t)cache.gearPosition; // [4..5]
-        msg.coolant_temp = (int16_t)cache.coolantTemp;   // [6..7]
-        sender.send(msg);
+        vcan_pt_drive_t m;
+        memset(&m, 0xFF, sizeof(m));
+        m.engine_rpm = vcan_enc_rpm(c.rpm);
+        m.road_speed = vcan_enc_speed_mph(c.speed_mph);
+        m.gear = c.gear_valid ? vcan_enc_gear(c.gear) : VCAN_U8_NA;
+        map_digital(c, TRANS_MAP, &m.trans_states);
+        sender.send(m);
         break;
     }
-    case PGN_PRESSURES:
+    case PGN_PT_TEMPS:
     {
-        pgn_pressures_t msg{};
-        msg.oil_pressure  = (int16_t)cache.oilPressure;  // [0..1]
-        msg.fuel_pressure = (int16_t)cache.fuelPressure; // [2..3]
-        msg.boost_pressure = (int16_t)cache.boostPressure;// [4..5]
-        msg.battery_level = (int16_t)cache.batteryLevel; // [6..7]
-        sender.send(msg);
+        vcan_pt_temps_t m;
+        m.coolant = vcan_enc_temp_f(c.coolant_f);
+        m.oil = vcan_enc_temp_f(c.oil_temp_f);
+        m.trans = vcan_enc_temp_f(c.trans_temp_f);
+        m.egt = vcan_enc_temp_f(c.egt_f);
+        sender.send(m);
         break;
     }
-    case PGN_TEMPS:
+    case PGN_PT_PRESSURES:
     {
-        pgn_temps_t msg{};
-        msg.oil_temp     = (int16_t)cache.oilTemp;     // [0..1]
-        msg.trans_temp   = (int16_t)cache.transTemp;   // [2..3] Fixed!
-        msg.ambient_temp = (int16_t)cache.ambientTemp; // [4..5]
-        msg.ia_temp      = (int16_t)cache.iaTemp;      // [6..7]
-        sender.send(msg);
+        vcan_pt_pressures_t m;
+        memset(&m, 0xFF, sizeof(m));
+        m.oil = vcan_enc_psi(c.oil_psi);
+        m.fuel = vcan_enc_psi(c.fuel_psi);
+        m.boost = vcan_enc_psi(c.boost_psi);
+        sender.send(m);
         break;
     }
-    case PGN_EXHAUST_DIG:
+    case PGN_PT_CRUISE:
     {
-        pgn_exhaust_dig_t msg{};
-        msg.eg_temp      = (int32_t)cache.egTemp;      // [0..3]
-        msg.fuel_level   = (int16_t)cache.fuelLevel;   // [6..7]
-        msg.digital_pins = (uint16_t)cache.digitalPins; // [8..9]
-        sender.send(msg);
+        // Cruise logic isn't wired to the cache yet: only the switches are
+        // real; "active" and the set speed stay "not available".
+        vcan_pt_cruise_t m;
+        memset(&m, 0xFF, sizeof(m));
+        map_digital(c, CRUISE_MAP, &m.states);
+        m.set_speed = vcan_enc_speed_mph(c.cruise_set_mph);
+        sender.send(m);
         break;
     }
-    case PGN_CRUISE_ODO:
+    case PGN_BODY_SIGNALS:
     {
-        pgn_cruise_odo_t msg{};
-        msg.cruise_active    = 0;                             // [0..1]
-        msg.cruise_set_value = 0;                             // [2..3]
-        msg.odometer_tenths  = (uint32_t)cache.odometerTenths;// [4..7]
-        sender.send(msg);
+        vcan_body_signals_t m;
+        memset(&m, 0xFF, sizeof(m));
+        map_digital(c, BODY_MAP, m.states);
+        sender.send(m);
         break;
     }
-    case PGN_GPS_POS:
+    case PGN_BODY_DISTANCE:
     {
-        pgn_gps_pos_t msg{};
-        msg.lat = cache.lat; // [0..3]
-        msg.lon = cache.lon; // [4..7]
-        sender.send(msg);
+        vcan_body_distance_t m;
+        memset(&m, 0xFF, sizeof(m));
+        m.odometer = vcan_enc_dist_mi(c.odometer_mi);
+        sender.send(m);
         break;
     }
-    case PGN_GPS_MOTION:
+    case PGN_ELEC_LEVELS:
     {
-        pgn_gps_motion_t msg{};
-        msg.gps_speed    = (uint32_t)cache.gpsSpeed;   // [0..3]
-        msg.gps_altitude = (uint16_t)cache.gpsAltitude;// [4..5]
-        msg.heading_deg  = (int16_t)cache.headingDeg;  // [6..7]
-        sender.send(msg);
+        vcan_elec_levels_t m;
+        memset(&m, 0xFF, sizeof(m));
+        m.battery = vcan_enc_volt(c.battery_v);
+        m.fuel_level = vcan_enc_pct(c.fuel_pct);
+        sender.send(m);
         break;
     }
-    case PGN_GPS_STATUS:
+    case PGN_ENV_AIR:
     {
-        pgn_gps_status_t msg{};
-        msg.gps_fix       = cache.gpsFix;                       // [0]
-        msg.gps_sat_count = cache.gpsSatCount;                 // [1]
-        memcpy(msg.compass4, cache.compass4, sizeof(msg.compass4)); // [2..5]
-        sender.send(msg);
+        vcan_env_air_t m;
+        memset(&m, 0xFF, sizeof(m));
+        m.ambient = vcan_enc_temp_f(c.ambient_f);
+        m.intake = vcan_enc_temp_f(c.intake_f);
+        m.baro = vcan_enc_psi(c.baro_psia);
+        sender.send(m);
         break;
     }
-    case PGN_GNSS_TIME:
+    case PGN_NAV_POSITION:
     {
-        pgn_gnss_time_t msg{};
-        msg.year   = cache.gnssYear;   // [0..1]
-        msg.month  = cache.gnssMonth;  // [2]
-        msg.day    = cache.gnssDay;    // [3]
-        msg.hour   = cache.gnssHour;   // [4]
-        msg.minute = cache.gnssMinute; // [5]
-        msg.second = cache.gnssSecond; // [6]
-        msg.flags  = 0;                // [7]
-        sender.send(msg);
+        vcan_nav_position_t m;
+        m.lat = vcan_enc_latlon(c.lat_deg);
+        m.lon = vcan_enc_latlon(c.lon_deg);
+        sender.send(m);
         break;
     }
-    // case PGN_IMU_DYNAMICS:
-    // {
-    //     pgn_imu_dynamics_t msg{};
-    //     msg.accel_x = (int16_t)cache.accelX; // [0..1]
-    //     msg.accel_y = (int16_t)cache.accelY; // [2..3]
-    //     msg.accel_z = (int16_t)cache.accelZ; // [4..5]
-    //     sender.send(msg);
-    //     break;
-    // }
+    case PGN_NAV_MOTION:
+    {
+        vcan_nav_motion_t m;
+        memset(&m, 0xFF, sizeof(m));
+        m.speed = vcan_enc_speed_mph(c.gps_speed_mph);
+        m.heading = vcan_enc_heading(c.heading_deg);
+        m.altitude = vcan_enc_alt_m(c.altitude_m);
+        sender.send(m);
+        break;
+    }
+    case PGN_NAV_STATUS:
+    {
+        vcan_nav_status_t m;
+        memset(&m, 0xFF, sizeof(m));
+        m.fix_type = c.gps_fix;
+        m.satellites = c.gps_sats;
+        m.hdop = vcan_enc_hdop(c.hdop);
+        sender.send(m);
+        break;
+    }
+    case PGN_NAV_TIME:
+    {
+        vcan_nav_time_t m;
+        memset(&m, 0xFF, sizeof(m));
+        if (c.time_valid)
+        {
+            m.second = c.second;
+            m.minute = c.minute;
+            m.hour = c.hour;
+            m.day = c.day;
+            m.month = c.month;
+            m.year = vcan_enc_year(c.year);
+        }
+        vcan_state_set(&m.states, 0, vcan_state_from_bool(c.time_valid));
+        sender.send(m);
+        break;
+    }
     default:
         break;
     }

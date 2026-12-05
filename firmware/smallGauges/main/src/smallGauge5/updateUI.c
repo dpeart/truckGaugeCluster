@@ -5,23 +5,30 @@
 #include "esp_timer.h"
 #include <string.h>
 #include <stdio.h>
+#include <math.h>
+#include <stdint.h>
 
 static const char *TAG = "updateUI";
 
-static int16_t s_cached_ambient = -999;
+static int32_t s_cached_ambient = INT32_MIN;   // INT32_MAX = showing "--"
 static char    s_cached_heading[16] = {0};
 static char    s_cached_time[10] = {0};
 
-void update_ambient_temp_display(int16_t ambient_temp)
+void update_ambient_temp_display(float ambient_f)
 {
-    if (ambient_temp != s_cached_ambient) {
+    const int32_t shown = isnan(ambient_f) ? INT32_MAX : lroundf(ambient_f);
+    if (shown != s_cached_ambient) {
         char buf[12];
-        snprintf(buf, sizeof(buf), "%d", ambient_temp / INT_SCALING);
-        
+        if (shown == INT32_MAX) {
+            snprintf(buf, sizeof(buf), "--");
+        } else {
+            snprintf(buf, sizeof(buf), "%ld", (long)shown);
+        }
+
         if (objects.ambient_temp != NULL) {
             lv_label_set_text(objects.ambient_temp, buf);
         }
-        s_cached_ambient = ambient_temp;
+        s_cached_ambient = shown;
     }
 }
 

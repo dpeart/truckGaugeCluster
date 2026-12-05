@@ -32,42 +32,68 @@ typedef struct {
 // -----------------------------------------------------------------------------
 // DAQ Structures
 // -----------------------------------------------------------------------------
+// Latest value of every signal, in real units. NAN means "no value": the
+// source isn't fitted, has failed, or nothing produces that signal yet. The
+// sender turns NAN into J1939 "not available", so gauges can tell missing
+// data from a real reading.
+//
+// This is also where a future TCM's CAN data gets merged in: whichever source
+// is fresher/better writes the field, and the sender doesn't care which.
 typedef struct {
-    int16_t rpm;
-    int16_t speed;
-    int16_t gearPosition;
-    int16_t coolantTemp;
-    int16_t oilPressure;
-    int16_t fuelPressure;
-    int16_t boostPressure;
-    int16_t batteryLevel;
-    int16_t oilTemp;
-    int16_t transTemp;
-    int16_t ambientTemp;
-    int16_t iaTemp;
-    int32_t egTemp;
-    int16_t fuelLevel;
-    uint16_t digitalPins;
-    int16_t accelX;
-    int16_t accelY;
-    int16_t accelZ;
-    uint16_t cruiseActive;
-    uint16_t cruiseSetValue;
-    uint32_t odometerTenths;
-    int32_t lat;
-    int32_t lon;
-    uint32_t gpsSpeed;
-    uint16_t gpsAltitude;
-    int16_t headingDeg;
-    uint8_t gpsFix;
-    uint8_t gpsSatCount;
-    char compass4[4];
-    uint16_t gnssYear;
-    uint8_t gnssMonth;
-    uint8_t gnssDay;
-    uint8_t gnssHour;
-    uint8_t gnssMinute;
-    uint8_t gnssSecond;
+    // Powertrain
+    float rpm;
+    float speed_mph;
+    int   gear;               // VCAN_GEAR_* convention: -1 R, 0 N, 1.. forward
+    bool  gear_valid;
+    float coolant_f;
+    float oil_temp_f;
+    float trans_temp_f;
+    float egt_f;
+    float oil_psi;            // gauge pressure
+    float fuel_psi;
+    float boost_psi;
+
+    // Electrical and levels
+    float battery_v;
+    float fuel_pct;
+
+    // Environment
+    float ambient_f;
+    float intake_f;
+    float baro_psia;
+
+    // Digital input card, raw: bit n = channel n+1 (DIG_* in Globals.h).
+    // The sender maps channels to protocol signals.
+    uint16_t digital_pins;
+    bool     digital_valid;
+
+    // Cruise
+    float cruise_set_mph;
+
+    // Distance
+    double odometer_mi;
+
+    // GPS
+    double  lat_deg;          // signed: south and west are negative
+    double  lon_deg;
+    float   gps_speed_mph;
+    float   heading_deg;
+    float   altitude_m;
+    float   hdop;
+    uint8_t gps_fix;          // 0 none, 1 2D, 2 3D
+    uint8_t gps_sats;
+
+    // GPS UTC time
+    uint16_t year;
+    uint8_t  month;
+    uint8_t  day;
+    uint8_t  hour;
+    uint8_t  minute;
+    uint8_t  second;
+    bool     time_valid;
+
+    // Per-source health for the heartbeat: VCAN_STATE_* indexed by VCAN_HEALTH_*.
+    uint8_t health[8];
 } daq_cache_t;
 
 // -----------------------------------------------------------------------------
@@ -94,7 +120,7 @@ esp_err_t daq_cache_get(daq_cache_t *out_cache);
  */
 void daq_cache_reset_circuit_breakers(void);
 
-float getAmbientBaroPsi(uint16_t altitudeMeters, uint8_t gpsFix);
+float getAmbientBaroPsi(float altitudeMeters, uint8_t gpsFix);
 
 #ifdef __cplusplus
 }

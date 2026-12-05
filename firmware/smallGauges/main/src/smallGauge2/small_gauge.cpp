@@ -1,6 +1,7 @@
 #include "small_gauge.h"
 #include "esp_log.h"
 #include "vcan_receiver.h"
+#include "vcan_codec.h"
 #include "vcan_protocol.h"
 #include "updateUI.h"
 
@@ -15,9 +16,13 @@ static float s_egt_lerp  = 0.0f;
 static float s_batt_lerp = 0.0f;
 static constexpr float LERP_ALPHA = 0.15f;
 
-static inline float lerp_f(float a, float b, float t) {
-    return a + (b - a) * t;
+// Eases the displayed value toward a new reading. A reading that is "not
+// available" (NAN) is skipped, so the needle holds instead of jumping.
+static inline void ease_toward(float &shown, float reading, float alpha)
+{
+    if (!std::isnan(reading)) shown += (reading - shown) * alpha;
 }
+
 
 extern "C" void small_gauge_init(void)
 {
@@ -39,55 +44,27 @@ extern "C" void small_gauge_deinit(void)
 extern "C" void small_gauge_update(void)
 {
     auto& receiver = vcan::Receiver::instance();
-    uint8_t buf[256];
-    uint8_t len = 0;
-    uint32_t last_seen_ms = 0;
 
-    // 1. IAT (PGN_TEMPS -> ia_temp)
-    if (receiver.getLastPayload(PGN_TEMPS, buf, &len, &last_seen_ms) == ESP_OK)
-    {
-        constexpr size_t min_len = offsetof(pgn_temps_t, ia_temp) + sizeof(pgn_temps_t::ia_temp);
-        if (len >= min_len)
-        {
-            const auto *msg = reinterpret_cast<const pgn_temps_t *>(buf);
-            s_iat_lerp = lerp_f(s_iat_lerp, static_cast<float>(msg->ia_temp), LERP_ALPHA);
-        }
-    }
+    vcan_env_air_t air;
+    if (receiver.read(PGN_ENV_AIR, air))
+        ease_toward(s_iat_lerp, vcan_dec_temp_f(air.intake), LERP_ALPHA);
 
-    // 2. EGT (PGN_EXHAUST_DIG -> eg_temp)
-    if (receiver.getLastPayload(PGN_EXHAUST_DIG, buf, &len, &last_seen_ms) == ESP_OK)
-    {
-        constexpr size_t min_len = offsetof(pgn_exhaust_dig_t, eg_temp) + sizeof(pgn_exhaust_dig_t::eg_temp);
-        if (len >= min_len)
-        {
-            const auto *msg = reinterpret_cast<const pgn_exhaust_dig_t *>(buf);
-            s_egt_lerp = lerp_f(s_egt_lerp, static_cast<float>(msg->eg_temp), LERP_ALPHA);
-        }
-    }
+    vcan_pt_temps_t temps;
+    if (receiver.read(PGN_PT_TEMPS, temps))
+        ease_toward(s_egt_lerp, vcan_dec_temp_f(temps.egt), LERP_ALPHA);
 
-    // 3. Battery Voltage (PGN_PRESSURES -> battery_level)
-    if (receiver.getLastPayload(PGN_PRESSURES, buf, &len, &last_seen_ms) == ESP_OK)
-    {
-        constexpr size_t min_len = offsetof(pgn_pressures_t, battery_level) + sizeof(pgn_pressures_t::battery_level);
-        if (len >= min_len)
-        {
-            const auto *msg = reinterpret_cast<const pgn_pressures_t *>(buf);
-            s_batt_lerp = lerp_f(s_batt_lerp, static_cast<float>(msg->battery_level), LERP_ALPHA);
-        }
-    }
+    vcan_elec_levels_t levels;
+    if (receiver.read(PGN_ELEC_LEVELS, levels))
+        ease_toward(s_batt_lerp, vcan_dec_volt(levels.battery), LERP_ALPHA);
 }
 
 /**
- * @brief Step 2: Apply smoothed values directly to LVGL widgets.
+ * @brief Step 2: Apply smoothed values (°F, °F, volts) to the LVGL widgets.
  * @note Call this INSIDE the lvgl_lock() window.
  */
 extern "C" void small_gauge_draw(void)
 {
-    if (std::isnan(s_iat_lerp) || std::isnan(s_egt_lerp) || std::isnan(s_batt_lerp)) {
-        return;
-    }
-
-    update_iat_meter(static_cast<int32_t>(s_iat_lerp));
-    update_egt_meter(static_cast<int32_t>(s_egt_lerp));
-    update_battery_arc(static_cast<int32_t>(s_batt_lerp));
+    update_iat_meter(s_iat_lerp);
+    update_egt_meter(s_egt_lerp);
+    update_battery_arc(s_batt_lerp);
 }

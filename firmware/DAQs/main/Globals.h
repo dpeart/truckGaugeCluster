@@ -9,7 +9,6 @@
 #define X4
 
 extern bool DEBUG_SIMULATION_MODE;
-#define INT_SCALING 100 // Scale down from backend resolution (scaled by 100) to match meter range
 
 // ---------------------------------------------------------
 // I2C Addresses
@@ -25,13 +24,15 @@ extern bool DEBUG_SIMULATION_MODE;
 #define I2C_BATTERY_ADR 0x48
 
 // ---------------------------------------------------------
-// Digital Input Card Channels
+// Digital Input Card Channels (physical wiring, 1-based).
+// Only the DAQ knows these: sender_sched maps them to the protocol's
+// logical signals (VCAN_SIG_*), so rewiring never changes the protocol.
 // ---------------------------------------------------------
 #define DIG_OVER_DRIVE 1
 #define DIG_TCC 2
 #define DIG_LEFT 3
 #define DIG_RIGHT 4
-#define DIG_BRAKE 5
+#define DIG_PARKING_BRAKE 5
 #define DIG_HEAD_LOW 6
 #define DIG_HEAD_HIGH 7
 #define DIG_RUNNING 8
@@ -69,11 +70,6 @@ static const gpio_num_t SHUTDOWN = GPIO_NUM_14;
 #define RTD_TRANS_TEMP 3
 #define RTD_COOLANT_TEMP 4
 #define RTD_AMBIENT_TEMP 5
-
-// ---------------------------------------------------------
-// Scaling
-// ---------------------------------------------------------
-#define INT_SCALING 100
 
 // -------------------- I2C CONFIG --------------------
 #define I2C_MASTER_NUM I2C_NUM_0

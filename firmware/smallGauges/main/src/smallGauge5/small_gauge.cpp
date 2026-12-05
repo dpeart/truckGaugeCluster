@@ -4,20 +4,23 @@
 #include "small_gauge.h"
 #include "vcan_protocol.h"
 #include "vcan_receiver.h"
+#include "vcan_codec.h"
 #include "updateUI.h"
 #include "esp_log.h"
 #include "esp_timer.h"
 #include <cstddef>
+#include <cmath>
 #include <cstring>
 #include <inttypes.h>
 
 static const char *TAG = "small_gauge";
 
-/* Cached state for UI update */
-static int16_t  s_ambient_temp  = 0;
+/* Cached state for UI update. NAN / false = no data yet. */
+static float    s_ambient_f     = NAN;
+static bool     s_time_valid    = false;
 static uint8_t  s_hour          = 0;
 static uint8_t  s_minute        = 0;
-static char     s_compass_str[5] = {0};
+static char     s_compass_str[5] = "--";
 
 /* Evaluated indicator flags */
 static bool s_ind_wif      = false;
@@ -38,12 +41,26 @@ static inline bool is_fresh(uint32_t last_seen_ms, uint32_t now) {
     return static_cast<int32_t>(now - last_seen_ms) <= static_cast<int32_t>(PGN_FRESH_MS);
 }
 
+// 8-point compass text for a heading in degrees; "--" without a heading.
+static void heading_to_compass(float deg, char out[5])
+{
+    static const char *const DIRS[8] = {"N", "NE", "E", "SE", "S", "SW", "W", "NW"};
+    if (std::isnan(deg))
+    {
+        strcpy(out, "--");
+        return;
+    }
+    const int idx = static_cast<int>(lroundf(deg / 45.0f)) & 7;
+    strcpy(out, DIRS[idx]);
+}
+
 extern "C" void small_gauge_init(void)
 {
-    s_ambient_temp = 0;
+    s_ambient_f    = NAN;
+    s_time_valid   = false;
     s_hour         = 0;
     s_minute       = 0;
-    memset(s_compass_str, 0, sizeof(s_compass_str));
+    strcpy(s_compass_str, "--");
 
     s_ind_wif      = false;
     s_ind_washer   = false;
@@ -66,111 +83,87 @@ extern "C" void small_gauge_deinit(void)
 extern "C" void small_gauge_update(void)
 {
     auto& receiver = vcan::Receiver::instance();
-    uint8_t buf[256];
-    uint8_t len = 0;
     uint32_t last_seen_ms = 0;
     uint32_t latest_rx_ms = 0;
     const uint32_t now = now_ms();
 
-    // Values feeding the warnings. Each *_ok flag is set only when that
-    // PGN is present, long enough and fresh, so missing data never trips a warning.
-    int16_t  coolant_temp  = 0;
-    int16_t  fuel_level    = 0;
-    int16_t  battery_level = 0;
-    uint16_t digital_pins  = 0;
-    bool coolant_ok = false;
-    bool dig_ok     = false;
-    bool batt_ok    = false;
+    // Values feeding the warnings. Each stays NAN / false unless its message is
+    // present, fresh and the value is available, so missing data never trips
+    // a warning.
+    float coolant_f = NAN;
+    float fuel_pct  = NAN;
+    float battery_v = NAN;
+    bool  wif = false, washer = false;
 
-    // 1. Coolant Temp (PGN_ENGINE_CORE)
-    if (receiver.getLastPayload(PGN_ENGINE_CORE, buf, &len, &last_seen_ms) == ESP_OK)
+    auto note_rx = [&](uint32_t seen) { if (seen > latest_rx_ms) latest_rx_ms = seen; };
+
+    // 1. Coolant temperature (over-temp warning)
+    vcan_pt_temps_t temps;
+    if (receiver.read(PGN_PT_TEMPS, temps, &last_seen_ms))
     {
-        constexpr size_t min_len = offsetof(pgn_engine_core_t, coolant_temp) + sizeof(pgn_engine_core_t::coolant_temp);
-        if (len >= min_len)
+        note_rx(last_seen_ms);
+        if (is_fresh(last_seen_ms, now)) coolant_f = vcan_dec_temp_f(temps.coolant);
+    }
+
+    // 2. Fuel level and battery (low warnings)
+    vcan_elec_levels_t levels;
+    if (receiver.read(PGN_ELEC_LEVELS, levels, &last_seen_ms))
+    {
+        note_rx(last_seen_ms);
+        if (is_fresh(last_seen_ms, now))
         {
-            const auto *msg = reinterpret_cast<const pgn_engine_core_t *>(buf);
-            coolant_temp = msg->coolant_temp;
-            coolant_ok   = is_fresh(last_seen_ms, now);
-            if (last_seen_ms > latest_rx_ms) latest_rx_ms = last_seen_ms;
+            fuel_pct  = vcan_dec_pct(levels.fuel_level);
+            battery_v = vcan_dec_volt(levels.battery);
         }
     }
 
-    // 2. Fuel Level & Digital Pins (PGN_EXHAUST_DIG)
-    if (receiver.getLastPayload(PGN_EXHAUST_DIG, buf, &len, &last_seen_ms) == ESP_OK)
+    // 3. Warning inputs from the digital card
+    vcan_body_signals_t sig;
+    if (receiver.read(PGN_BODY_SIGNALS, sig, &last_seen_ms))
     {
-        constexpr size_t min_len = offsetof(pgn_exhaust_dig_t, digital_pins) + sizeof(pgn_exhaust_dig_t::digital_pins);
-        if (len >= min_len)
+        note_rx(last_seen_ms);
+        if (is_fresh(last_seen_ms, now))
         {
-            const auto *msg = reinterpret_cast<const pgn_exhaust_dig_t *>(buf);
-            fuel_level   = msg->fuel_level;
-            digital_pins = msg->digital_pins;
-            dig_ok       = is_fresh(last_seen_ms, now);
-            if (last_seen_ms > latest_rx_ms) latest_rx_ms = last_seen_ms;
+            wif    = vcan_state_is_on(sig.states, VCAN_SIG_WATER_IN_FUEL);
+            washer = vcan_state_is_on(sig.states, VCAN_SIG_LOW_WASHER);
         }
     }
 
-    // 3. Battery Voltage (PGN_PRESSURES)
-    if (receiver.getLastPayload(PGN_PRESSURES, buf, &len, &last_seen_ms) == ESP_OK)
+    // 4. Ambient temperature
+    vcan_env_air_t air;
+    if (receiver.read(PGN_ENV_AIR, air, &last_seen_ms))
     {
-        constexpr size_t min_len = offsetof(pgn_pressures_t, battery_level) + sizeof(pgn_pressures_t::battery_level);
-        if (len >= min_len)
+        note_rx(last_seen_ms);
+        s_ambient_f = vcan_dec_temp_f(air.ambient);
+    }
+
+    // 5. Compass text from the GPS heading
+    vcan_nav_motion_t motion;
+    if (receiver.read(PGN_NAV_MOTION, motion, &last_seen_ms))
+    {
+        note_rx(last_seen_ms);
+        heading_to_compass(vcan_dec_heading(motion.heading), s_compass_str);
+    }
+
+    // 6. Clock (GPS UTC); held while the time is not valid
+    vcan_nav_time_t t;
+    if (receiver.read(PGN_NAV_TIME, t, &last_seen_ms))
+    {
+        note_rx(last_seen_ms);
+        s_time_valid = vcan_state_is_on(&t.states, 0);
+        if (s_time_valid)
         {
-            const auto *msg = reinterpret_cast<const pgn_pressures_t *>(buf);
-            battery_level = msg->battery_level;
-            batt_ok       = is_fresh(last_seen_ms, now);
-            if (last_seen_ms > latest_rx_ms) latest_rx_ms = last_seen_ms;
+            s_hour   = t.hour;
+            s_minute = t.minute;
         }
     }
 
-    // 4. Ambient Temp (PGN_TEMPS)
-    if (receiver.getLastPayload(PGN_TEMPS, buf, &len, &last_seen_ms) == ESP_OK)
-    {
-        constexpr size_t min_len = offsetof(pgn_temps_t, ambient_temp) + sizeof(pgn_temps_t::ambient_temp);
-        if (len >= min_len)
-        {
-            const auto *msg = reinterpret_cast<const pgn_temps_t *>(buf);
-            s_ambient_temp = msg->ambient_temp;
-            if (last_seen_ms > latest_rx_ms) latest_rx_ms = last_seen_ms;
-        }
-    }
-
-    // 5. GPS Heading / Compass String (PGN_GPS_STATUS)
-    if (receiver.getLastPayload(PGN_GPS_STATUS, buf, &len, &last_seen_ms) == ESP_OK)
-    {
-        constexpr size_t min_len = offsetof(pgn_gps_status_t, compass4) + sizeof(pgn_gps_status_t::compass4);
-        if (len >= min_len)
-        {
-            const auto *msg = reinterpret_cast<const pgn_gps_status_t *>(buf);
-            memcpy(s_compass_str, msg->compass4, 4);
-            s_compass_str[4] = '\0';
-            if (last_seen_ms > latest_rx_ms) latest_rx_ms = last_seen_ms;
-        }
-    }
-
-    // 6. GNSS Time (PGN_GNSS_TIME)
-    if (receiver.getLastPayload(PGN_GNSS_TIME, buf, &len, &last_seen_ms) == ESP_OK)
-    {
-        constexpr size_t min_len = offsetof(pgn_gnss_time_t, minute) + sizeof(pgn_gnss_time_t::minute);
-        if (len >= min_len)
-        {
-            const auto *msg = reinterpret_cast<const pgn_gnss_time_t *>(buf);
-            s_hour   = msg->hour;
-            s_minute = msg->minute;
-            if (last_seen_ms > latest_rx_ms) latest_rx_ms = last_seen_ms;
-        }
-    }
-
-    // --- Indicator Evaluation ---
-
-    // 1. Digital pins check using protocol channel bitmasks (VCAN_BIT macro)
-    s_ind_wif    = dig_ok && (digital_pins & VCAN_BIT(DIG_WATER_FUEL)) != 0;
-    s_ind_washer = dig_ok && (digital_pins & VCAN_BIT(DIG_LOW_WASHER)) != 0;
-
-    // 2. Analog threshold evaluations (scaled by INT_SCALING = 100).
-    //    Only evaluated on fresh data: zeroed defaults would read as low fuel / low battery.
-    s_ind_low_fuel = dig_ok     && (fuel_level < (10 * INT_SCALING));      // Fuel < 10%
-    s_ind_low_batt = batt_ok    && (battery_level < (11 * INT_SCALING));   // Battery < 11.0V
-    s_ind_eng_temp = coolant_ok && (coolant_temp > (235 * INT_SCALING));   // Over-temp safeguard
+    // --- Indicator evaluation (NAN comparisons are false, so no data = no warning)
+    s_ind_wif      = wif;
+    s_ind_washer   = washer;
+    s_ind_low_fuel = fuel_pct < 10.0f;      // below 10 %
+    s_ind_low_batt = battery_v < 11.0f;     // below 11.0 V
+    s_ind_eng_temp = coolant_f > 235.0f;    // engine over-temperature
 
     // Throttled logging (once per second)
     static uint32_t last_log_ms = 0;
@@ -191,8 +184,8 @@ extern "C" void small_gauge_update(void)
  */
 extern "C" void small_gauge_draw(void)
 {
-    update_ambient_temp_display(s_ambient_temp);
+    update_ambient_temp_display(s_ambient_f);
     update_heading_display(s_compass_str);
-    update_time_display(s_hour, s_minute);
+    if (s_time_valid) update_time_display(s_hour, s_minute);
     update_indicators_display(s_ind_wif, s_ind_washer, s_ind_low_fuel, s_ind_low_batt, s_ind_eng_temp);
 }
